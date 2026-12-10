@@ -93,6 +93,68 @@ The **test VM** is a small Ubuntu 24.04 systemd container. It behaves like a lig
 
 These are demo-only credentials. The ports are bound to `127.0.0.1` and can be changed in `.env`. The default Semaphore port is `13000` instead of `3000` to avoid common local conflicts.
 
+## Using an RPM/DEB/binary Semaphore installation
+
+The Python web UI is independent of how Semaphore was installed. An RPM install
+runs the same server and REST API as the Docker image, so only the connection
+settings change.
+
+Set these in `.env` on the machine running the Python UI:
+
+```dotenv
+SEMAPHORE_URL=https://semaphore.example.com
+SEMAPHORE_USERNAME=admin
+SEMAPHORE_ADMIN_PASSWORD=your-password
+SEMAPHORE_PROJECT=Demo Project
+# Set to 0 only for a self-signed HTTPS certificate
+SEMAPHORE_VERIFY_SSL=1
+```
+
+Or use an API token instead of password login:
+
+```dotenv
+SEMAPHORE_API_TOKEN=your-token
+```
+
+Then start the UI normally with `scripts/run.ps1` or `scripts/run.sh`. It can run
+on the Semaphore server or another machine that can reach the API.
+
+For an existing installation, skip the Docker demo bootstrap. Create your
+projects, repositories, inventories, keys and templates in Semaphore as usual;
+the project and template dropdowns will read them through the API. The test-VM
+and demo-project scripts are only for this repository's Docker sandbox.
+
+### Minimum Semaphore version
+
+The full workflow — including **custom inventories and custom managed-host
+credentials** — requires task-level inventory override support:
+
+| Semaphore feature | Version |
+|---|---|
+| Template `task_params` | v2.11+ |
+| `allow_override_inventory` + task `inventory_id` override | **v2.13.0+** |
+
+**Minimum supported version: Semaphore UI v2.13.0.**
+
+The demo has been validated against **v2.20.23**. Use a current v2.20.x or newer
+release for the best compatibility.
+
+On versions before v2.13.0, basic template listing and runs using the
+template's own inventory may work, but the UI's custom inventory/credential
+features will not. Upgrade if you need those.
+
+### Reverse proxy note
+
+Expose Semaphore at the **root** of its hostname:
+
+```text
+https://semaphore.example.com/
+```
+
+A path prefix such as `https://example.com/semaphore/` is not supported by the
+current client because it calls `/api/...` from the host root. Use a dedicated
+hostname or a root-level reverse proxy.
+
 ## Test your own playbook on the test VM
 
 The `test-vm` container is a disposable Ubuntu 24.04 machine with:
