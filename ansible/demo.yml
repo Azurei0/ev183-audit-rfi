@@ -1,0 +1,20 @@
+---
+- name: Semaphore UI demo connectivity check
+  hosts: all
+  gather_facts: true
+
+  tasks:
+    - name: Ping the managed host
+      ansible.builtin.ping:
+
+    - name: Read the demo marker from the managed host
+      ansible.builtin.command: cat /etc/semaphore-demo-marker
+      register: demo_marker
+      changed_when: false
+
+    - name: Show connection details
+      ansible.builtin.debug:
+        msg:
+          - "Connected to {{ inventory_hostname }} ({{ ansible_facts['hostname'] }})"
+          - "Distribution: {{ ansible_facts['distribution'] | default('unknown') }} {{ ansible_facts['distribution_version'] | default('') }}"
+          - "Marker: {{ demo_marker.stdout }}"

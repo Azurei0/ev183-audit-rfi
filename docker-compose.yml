@@ -1,0 +1,66 @@
+name: semaphore-webui-demo
+
+services:
+  semaphore:
+    image: semaphoreui/semaphore:v2.20.23
+    container_name: semaphore-demo-server
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${SEMAPHORE_PORT:-13000}:3000"
+    environment:
+      SEMAPHORE_DB_DIALECT: sqlite
+      SEMAPHORE_DB_PATH: /var/lib/semaphore
+      SEMAPHORE_ADMIN: ${SEMAPHORE_USERNAME:-admin}
+      SEMAPHORE_ADMIN_NAME: Admin
+      SEMAPHORE_ADMIN_EMAIL: admin@example.com
+      SEMAPHORE_ADMIN_PASSWORD: ${SEMAPHORE_ADMIN_PASSWORD:-semaphore}
+      SEMAPHORE_ACCESS_KEY_ENCRYPTION: ${SEMAPHORE_ACCESS_KEY_ENCRYPTION:-}
+    volumes:
+      - semaphore-data:/var/lib/semaphore
+      - ./ansible:/repos/ansible:ro
+      - ./audit-output:/audit-output:rw
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:3000/api/ping || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 40
+      start_period: 10s
+
+  ssh-target:
+    build: ./docker/ssh-target
+    container_name: semaphore-demo-ssh-target
+    restart: unless-stopped
+    hostname: ssh-target
+    ports:
+      - "127.0.0.1:${SSH_TARGET_PORT:-2222}:22"
+    environment:
+      ANSIBLE_PASSWORD: ${SSH_TARGET_PASSWORD:-semaphore}
+    volumes:
+      - ./.state/demo_key.pub:/run/authorized_keys:ro
+
+  test-vm:
+    build: ./docker/test-vm
+    container_name: semaphore-demo-test-vm
+    restart: unless-stopped
+    hostname: test-vm
+    privileged: true
+    cgroup: host
+    tmpfs:
+      - /run
+      - /run/lock
+    ports:
+      - "127.0.0.1:${TEST_VM_PORT:-2223}:22"
+    environment:
+      ANSIBLE_PASSWORD: ${TEST_VM_PASSWORD:-semaphore}
+    volumes:
+      - ./.state/demo_key.pub:/seed/authorized_keys:ro
+      - /sys/fs/cgroup:/sys/fs/cgroup:rw
+    healthcheck:
+      test: ["CMD-SHELL", "ss -ltn | grep -q ':22 '"]
+      interval: 5s
+      timeout: 3s
+      retries: 40
+      start_period: 20s
+
+volumes:
+  semaphore-data:

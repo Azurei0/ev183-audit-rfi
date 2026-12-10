@@ -1,0 +1,14 @@
+---
+- name: Semaphore UI local execution demo
+  hosts: all
+  gather_facts: false
+
+  tasks:
+    - name: Show where Ansible is running
+      ansible.builtin.command: sh -c 'echo "Running inside $(hostname)"; uname -a'
+      register: local_output
+      changed_when: false
+
+    - name: Print the collected output
+      ansible.builtin.debug:
+        var: local_output.stdout_lines

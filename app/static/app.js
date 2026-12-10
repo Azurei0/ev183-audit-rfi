@@ -1,0 +1,1033 @@
+const els = {
+    connectionDot: document.getElementById("connection-dot"),
+    connectionText: document.getElementById("connection-text"),
+    semaphoreLink: document.getElementById("semaphore-link"),
+    refreshBtn: document.getElementById("refresh-btn"),
+    projectBadge: document.getElementById("project-badge"),
+    projectSelect: document.getElementById("project-select"),
+    templateSelect: document.getElementById("template-select"),
+    templateMeta: document.getElementById("template-meta"),
+    planServers: document.getElementById("plan-servers"),
+    planLogin: document.getElementById("plan-login"),
+    planPlaybook: document.getElementById("plan-playbook"),
+    runNote: document.getElementById("run-note"),
+    customize: document.getElementById("customize"),
+    resetInventoryBtn: document.getElementById("reset-inventory-btn"),
+    templateInventoryBox: document.getElementById("template-inventory-box"),
+    templateInventoryName: document.getElementById("template-inventory-name"),
+    templateInventoryKey: document.getElementById("template-inventory-key"),
+    templateInventoryPreview: document.getElementById("template-inventory-preview"),
+    customInventoryBox: document.getElementById("custom-inventory-box"),
+    inventoryFormat: document.getElementById("inventory-format"),
+    inventoryName: document.getElementById("inventory-name"),
+    inventoryText: document.getElementById("inventory-text"),
+    credentialSelect: document.getElementById("credential-select"),
+    keyOptions: document.getElementById("key-options"),
+    credentialHint: document.getElementById("credential-hint"),
+    newKeyBox: document.getElementById("new-key-box"),
+    newKeyName: document.getElementById("new-key-name"),
+    newKeyLogin: document.getElementById("new-key-login"),
+    newKeyPrivate: document.getElementById("new-key-private"),
+    newKeyPassphrase: document.getElementById("new-key-passphrase"),
+    runBtn: document.getElementById("run-btn"),
+    formError: document.getElementById("form-error"),
+    runStatus: document.getElementById("run-status"),
+    runMeta: document.getElementById("run-meta"),
+    output: document.getElementById("output"),
+    stopBtn: document.getElementById("stop-btn"),
+    autoscroll: document.getElementById("autoscroll"),
+    resultBanner: document.getElementById("result-banner"),
+    resultTitle: document.getElementById("result-title"),
+    resultDetail: document.getElementById("result-detail"),
+    resultTips: document.getElementById("result-tips"),
+    copyBtn: document.getElementById("copy-btn"),
+    downloadBtn: document.getElementById("download-btn"),
+};
+
+const state = {
+    projects: [],
+    project: null,
+    projectId: null,
+    templates: [],
+    inventories: [],
+    keys: [],
+    repositories: [],
+    semaphoreUrl: "",
+};
+
+const PROJECT_STORAGE_KEY = "semaphoreRunnerProject";
+
+const STATUS_LABELS = {
+    idle: "Idle",
+    waiting: "Queued",
+    starting: "Starting",
+    waiting_confirmation: "Awaiting approval",
+    confirmed: "Confirmed",
+    running: "Running",
+    stopping: "Stopping",
+    stopped: "Stopped",
+    success: "Success",
+    error: "Failed",
+    rejected: "Rejected",
+};
+
+const STATUS_TONES = {
+    idle: "idle",
+    waiting: "active",
+    starting: "active",
+    waiting_confirmation: "warn",
+    confirmed: "ok",
+    running: "active",
+    stopping: "warn",
+    stopped: "warn",
+    success: "ok",
+    error: "bad",
+    rejected: "bad",
+};
+
+const KEY_TYPE_LABELS = {
+    ssh: "SSH key",
+    login_password: "password",
+    none: "none",
+    string: "string",
+};
+
+let runToken = 0;
+let activeTaskId = null;
+let taskRunning = false;
+let pollTimer = null;
+let lastOutput = "";
+let runInfo = null;
+let loadedOnce = false;
+
+function selectedTemplate() {
+    const id = Number(els.templateSelect.value);
+    return state.templates.find((template) => template.id === id) || null;
+}
+
+function inventoryById(id) {
+    return state.inventories.find((inventory) => inventory.id === id) || null;
+}
+
+function keyById(id) {
+    return state.keys.find((key) => key.id === id) || null;
+}
+
+function repositoryById(id) {
+    return state.repositories.find((repository) => repository.id === id) || null;
+}
+
+function keyLabel(key) {
+    if (!key) return "No credential";
+    return `${key.name} (${KEY_TYPE_LABELS[key.type] || key.type})`;
+}
+
+function truncateInventory(text) {
+    const lines = String(text || "").replace(/\r\n/g, "\n").split("\n");
+    while (lines.length && lines[0] === "") lines.shift();
+    while (lines.length && lines[lines.length - 1] === "") lines.pop();
+    if (!lines.length) return "(empty inventory)";
+    const shown = lines.slice(0, 6);
+    if (lines.length > 6) shown.push("...");
+    return shown.join("\n");
+}
+
+function formatTime(value) {
+    if (!value) return "";
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return String(value);
+    return date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+}
+
+function prettyHost(url) {
+    try {
+        return new URL(url).host;
+    } catch {
+        return url;
+    }
+}
+
+function addChip(text, tone = "") {
+    const chip = document.createElement("span");
+    chip.className = `chip ${tone}`.trim();
+    chip.textContent = text;
+    els.templateMeta.append(chip);
+}
+
+function addMeta(label, value) {
+    const item = document.createElement("span");
+    item.className = "meta-item";
+    const key = document.createElement("span");
+    key.className = "meta-label";
+    key.textContent = label;
+    const val = document.createElement("span");
+    val.className = "meta-value";
+    val.textContent = value;
+    item.append(key, val);
+    els.runMeta.append(item);
+}
+
+function setConnection(online, text) {
+    els.connectionDot.className = `dot ${online ? "online" : "offline"}`;
+    els.connectionText.textContent = text;
+    els.semaphoreLink.classList.toggle("hidden", !online || !state.semaphoreUrl);
+    if (online && state.semaphoreUrl) {
+        els.semaphoreLink.href = state.semaphoreUrl;
+    }
+}
+
+function showError(message) {
+    els.formError.textContent = message;
+    els.formError.classList.remove("hidden");
+}
+
+function clearError() {
+    els.formError.classList.add("hidden");
+    els.formError.textContent = "";
+}
+
+function errorMessage(data, response) {
+    const detail = data && data.detail;
+    if (Array.isArray(detail)) {
+        return detail.map((item) => item.msg || JSON.stringify(item)).join("; ");
+    }
+    if (detail) {
+        return String(detail).replace(/^Semaphore API returned HTTP \d+:\s*/i, "");
+    }
+    return response.statusText || `Request failed (HTTP ${response.status})`;
+}
+
+async function parseJson(response) {
+    try {
+        return await response.json();
+    } catch {
+        return {};
+    }
+}
+
+function getInventoryMode() {
+    const checked = document.querySelector('input[name="inventory-mode"]:checked');
+    return checked ? checked.value : "template";
+}
+
+function fillCustomInventory(force = false) {
+    const template = selectedTemplate();
+    const templateKey = template ? String(template.id) : "";
+    const hasEditedText =
+        els.inventoryText.value.trim() &&
+        els.inventoryText.dataset.templateId === templateKey;
+
+    if (!force && hasEditedText) return;
+
+    const inventory = template ? inventoryById(template.inventory_id) : null;
+    els.inventoryText.value = inventory ? inventory.inventory : "";
+    els.inventoryFormat.value = inventory && inventory.type === "static-yaml" ? "yaml" : "ini";
+    els.inventoryName.value = "";
+    els.inventoryText.dataset.templateId = templateKey;
+}
+
+function renderTemplateInventory() {
+    const template = selectedTemplate();
+    const inventory = template ? inventoryById(template.inventory_id) : null;
+    els.templateInventoryBox.classList.toggle("hidden", getInventoryMode() === "custom");
+
+    if (!inventory) {
+        els.templateInventoryName.textContent = "No inventory attached";
+        els.templateInventoryKey.textContent = "None";
+        els.templateInventoryPreview.textContent = "";
+        return;
+    }
+
+    els.templateInventoryName.textContent = inventory.name;
+    els.templateInventoryKey.textContent = keyLabel(keyById(inventory.ssh_key_id));
+    els.templateInventoryPreview.textContent = truncateInventory(inventory.inventory);
+}
+
+function renderTemplateMeta() {
+    els.templateMeta.replaceChildren();
+    const template = selectedTemplate();
+    if (!template) return;
+
+    addChip(`playbook ${template.playbook || "?"}`);
+    const inventory = inventoryById(template.inventory_id);
+    addChip(
+        inventory ? `inventory ${inventory.name}` : "no inventory",
+        inventory ? "" : "bad"
+    );
+    const repository = repositoryById(template.repository_id);
+    if (repository) addChip(`repo ${repository.name}`);
+    if (template.last_task) {
+        const status = template.last_task.status || "unknown";
+        addChip(
+            `last run ${STATUS_LABELS[status] || status}`,
+            STATUS_TONES[status] || ""
+        );
+    }
+}
+
+function renderSelectedTemplate(forceInventoryFill = false) {
+    renderTemplateMeta();
+    renderTemplateInventory();
+
+    if (getInventoryMode() === "custom") {
+        fillCustomInventory(forceInventoryFill);
+    }
+
+    renderCredentialHint();
+    renderRunPlan();
+}
+
+function credentialPlanLabel(key) {
+    if (!key || key.type === "none") return "No login";
+    return `${key.name} (${KEY_TYPE_LABELS[key.type] || key.type})`;
+}
+
+function countCustomInventoryEntries() {
+    return els.inventoryText.value
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter(
+            (line) =>
+                line &&
+                !line.startsWith("#") &&
+                !line.startsWith(";") &&
+                !(line.startsWith("[") && line.endsWith("]"))
+        ).length;
+}
+
+function renderRunPlan() {
+    const template = selectedTemplate();
+    const inventory = template ? inventoryById(template.inventory_id) : null;
+    const inherited = inventory ? keyById(inventory.ssh_key_id) : null;
+    const selection = credentialSelection();
+
+    if (!template) {
+        els.planServers.textContent = "\u2014";
+        els.planLogin.textContent = "\u2014";
+        els.planPlaybook.textContent = "\u2014";
+        els.planServers.classList.remove("warn");
+        els.planLogin.classList.remove("warn");
+        els.runNote.textContent = "Choose a template to see what will run.";
+        return;
+    }
+
+    let servers;
+    let serversWarning = false;
+    if (getInventoryMode() === "custom") {
+        const entries = countCustomInventoryEntries();
+        if (entries === 0) {
+            servers = "Custom list (no servers yet)";
+            serversWarning = true;
+        } else {
+            servers = `Custom list (${entries} ${entries === 1 ? "entry" : "entries"})`;
+        }
+    } else if (inventory) {
+        servers = inventory.name;
+    } else {
+        servers = "No server list in template";
+        serversWarning = true;
+    }
+
+    let login;
+    let loginWarning = false;
+    if (selection.mode === "inventory") {
+        login = credentialPlanLabel(inherited);
+    } else if (selection.mode === "none") {
+        login = "No login";
+    } else if (selection.mode === "existing") {
+        const key = keyById(selection.keyId);
+        login = key ? credentialPlanLabel(key) : "Unknown key";
+        loginWarning = !key;
+    } else if (selection.mode === "new") {
+        const name = els.newKeyName.value.trim();
+        login = name ? `New key: ${name}` : "New SSH key (unnamed)";
+        loginWarning = !name;
+    } else {
+        login = "\u2014";
+    }
+
+    els.planServers.textContent = servers;
+    els.planServers.classList.toggle("warn", serversWarning);
+    els.planLogin.textContent = login;
+    els.planLogin.classList.toggle("warn", loginWarning);
+    els.planPlaybook.textContent = template.playbook || "\u2014";
+
+    const usingOverrides =
+        getInventoryMode() === "custom" || selection.mode !== "inventory";
+    els.runNote.textContent = usingOverrides
+        ? "This run uses your custom selections above."
+        : "This run uses the template's saved servers and login.";
+}
+
+function hideResultBanner() {
+    els.resultBanner.classList.add("hidden");
+    els.resultBanner.className = "result-banner hidden";
+    els.resultTitle.textContent = "";
+    els.resultDetail.textContent = "";
+    els.resultTips.replaceChildren();
+}
+
+function failureTips(output) {
+    const text = stripAnsi(output).toLowerCase();
+    const tips = [];
+
+    if (/permission denied|authentication failed|invalid password|publickey|host key verification/.test(text)) {
+        tips.push(
+            "The server rejected the login. Check the username and SSH key/password under \u201cChange servers or login\u201d."
+        );
+    }
+    if (/unreachable|could not resolve hostname|name or service not known|connection refused|no route to host|timed out/.test(text)) {
+        tips.push(
+            "A server could not be reached. Check its hostname/IP address and make sure it is online."
+        );
+    }
+    if (/missing sudo password|sudo: a password is required|become password/.test(text)) {
+        tips.push(
+            "The playbook needs sudo, but no sudo password was supplied. Use a login credential that can escalate privileges."
+        );
+    }
+    if (/syntax error|error while loading yaml|failed to parse|could not find or access|is not a valid attribute/.test(text)) {
+        tips.push(
+            "The playbook itself reported an error. Open the template in Semaphore to review the playbook."
+        );
+    }
+    if (!tips.length) {
+        tips.push(
+            "Open the template in Semaphore to review the playbook and its variables, or adjust the servers/login and try again."
+        );
+    }
+    tips.push("You can change the servers or login above and press \u201cRun now\u201d again.");
+    return tips.slice(0, 4);
+}
+
+function showRunResult(status, outputLines) {
+    const output = (outputLines || []).join("\n");
+
+    if (status === "success") {
+        els.resultBanner.className = "result-banner success";
+        els.resultTitle.textContent = "Run succeeded";
+        els.resultDetail.textContent =
+            "The playbook completed without errors. The full log is below.";
+        els.resultTips.replaceChildren();
+    } else if (status === "stopped") {
+        els.resultBanner.className = "result-banner warn";
+        els.resultTitle.textContent = "Run stopped";
+        els.resultDetail.textContent =
+            "The task was stopped before it finished. You can run it again when ready.";
+        els.resultTips.replaceChildren();
+    } else if (status === "rejected") {
+        els.resultBanner.className = "result-banner warn";
+        els.resultTitle.textContent = "Run rejected";
+        els.resultDetail.textContent =
+            "The task was rejected before execution. Contact a Semaphore administrator if this was unexpected.";
+        els.resultTips.replaceChildren();
+    } else {
+        els.resultBanner.className = "result-banner error";
+        els.resultTitle.textContent = "Run failed";
+        els.resultDetail.textContent =
+            "The playbook did not finish successfully. Try the suggestions below, then check the full log.";
+        els.resultTips.replaceChildren();
+        failureTips(output).forEach((tip) => {
+            const item = document.createElement("li");
+            item.textContent = tip;
+            els.resultTips.append(item);
+        });
+    }
+
+    els.resultBanner.classList.remove("hidden");
+}
+
+function updateOutputTools() {
+    const ready = Boolean(activeTaskId) && els.output.textContent.trim().length > 0;
+    els.copyBtn.disabled = !ready;
+    els.downloadBtn.disabled = !ready;
+}
+
+async function copyLog() {
+    try {
+        await navigator.clipboard.writeText(els.output.textContent);
+        els.copyBtn.textContent = "Copied!";
+        setTimeout(() => {
+            els.copyBtn.textContent = "Copy log";
+        }, 1500);
+    } catch {
+        showError("The browser blocked copying. Select the log text and copy it manually.");
+    }
+}
+
+function downloadLog() {
+    const blob = new Blob([els.output.textContent], { type: "text/plain;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    const templateName = runInfo && runInfo.templateName ? runInfo.templateName : "task";
+    link.href = url;
+    link.download = `semaphore-${templateName.replace(/[^a-z0-9_-]+/gi, "-")}-${activeTaskId || "log"}.log`;
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function populateProjects() {
+    const previous = state.projectId;
+    els.projectSelect.replaceChildren();
+
+    if (!state.projects.length) {
+        els.projectSelect.append(new Option("No projects found", ""));
+        els.projectSelect.disabled = true;
+        return;
+    }
+
+    state.projects.forEach((project) => {
+        els.projectSelect.append(new Option(project.name, String(project.id)));
+    });
+
+    if (previous && state.projects.some((project) => project.id === previous)) {
+        els.projectSelect.value = String(previous);
+    } else {
+        els.projectSelect.value = String(state.projects[0].id);
+    }
+    els.projectSelect.disabled = taskRunning;
+}
+
+function resetRunView() {
+    cancelPoll();
+    runToken += 1;
+    activeTaskId = null;
+    taskRunning = false;
+    runInfo = null;
+    lastOutput = "";
+    setStatus("idle");
+    renderRunMeta();
+    setInitialOutput("Your Ansible output will appear here. Press \u201cRun now\u201d to start.");
+    els.stopBtn.disabled = true;
+    els.runBtn.disabled = true;
+    els.projectSelect.disabled = false;
+    els.templateSelect.disabled = true;
+    hideResultBanner();
+    updateOutputTools();
+
+    // Credentials and custom inventories are project-scoped: never carry them
+    // over when the selected project changes.
+    const defaultInventoryMode = document.querySelector(
+        'input[name="inventory-mode"][value="template"]'
+    );
+    if (defaultInventoryMode) defaultInventoryMode.checked = true;
+    els.customInventoryBox.classList.add("hidden");
+    els.templateInventoryBox.classList.remove("hidden");
+    if (els.customize) els.customize.open = false;
+
+    els.inventoryText.value = "";
+    els.inventoryText.dataset.templateId = "";
+    els.inventoryName.value = "";
+    els.credentialSelect.value = "inventory";
+    els.newKeyName.value = "";
+    els.newKeyLogin.value = "";
+    els.newKeyPrivate.value = "";
+    els.newKeyPassphrase.value = "";
+    updateCredentialUi();
+    renderRunPlan();
+}
+
+function populateTemplates() {
+    const previous = els.templateSelect.value;
+    els.templateSelect.replaceChildren();
+
+    if (!state.templates.length) {
+        const option = new Option("No task templates found", "");
+        els.templateSelect.append(option);
+        els.templateSelect.disabled = true;
+        els.runBtn.disabled = true;
+        return;
+    }
+
+    state.templates.forEach((template) => {
+        const option = new Option(template.name, String(template.id));
+        els.templateSelect.append(option);
+    });
+
+    els.templateSelect.disabled = taskRunning;
+    const keep = state.templates.some((template) => String(template.id) === previous);
+    els.templateSelect.value = keep
+        ? previous
+        : String(state.templates[0].id);
+    els.runBtn.disabled = taskRunning;
+}
+
+function populateKeys() {
+    const previous = els.credentialSelect.value;
+    els.keyOptions.replaceChildren();
+
+    state.keys
+        .filter((key) => key.type === "ssh" || key.type === "login_password")
+        .forEach((key) => {
+            els.keyOptions.append(
+                new Option(`${key.name} (${KEY_TYPE_LABELS[key.type] || key.type})`, `key:${key.id}`)
+            );
+        });
+
+    const options = Array.from(els.credentialSelect.options).map((option) => option.value);
+    if (options.includes(previous)) {
+        els.credentialSelect.value = previous;
+    }
+    updateCredentialUi();
+}
+
+function credentialSelection() {
+    const value = els.credentialSelect.value;
+    if (value.startsWith("key:")) {
+        return { mode: "existing", keyId: Number(value.slice(4)) };
+    }
+    return { mode: value, keyId: null };
+}
+
+function renderCredentialHint() {
+    const template = selectedTemplate();
+    const inventory = template ? inventoryById(template.inventory_id) : null;
+    const inherited = inventory ? keyById(inventory.ssh_key_id) : null;
+    const selection = credentialSelection();
+
+    if (selection.mode === "inventory") {
+        els.credentialHint.textContent = inherited
+            ? `Uses the login already saved with this template: "${inherited.name}".`
+            : "The template has no saved login. The run will start without one.";
+    } else if (selection.mode === "none") {
+        els.credentialHint.textContent =
+            "No login will be used. Only choose this if the servers do not require an SSH key or password.";
+    } else if (selection.mode === "existing") {
+        const key = keyById(selection.keyId);
+        els.credentialHint.textContent = key
+            ? `Uses the saved key "${key.name}" for this run.`
+            : "The selected key no longer exists. Choose another login.";
+    } else if (selection.mode === "new") {
+        els.credentialHint.textContent =
+            "Creates a new SSH key in Semaphore and uses it for this run.";
+    }
+}
+
+function updateCredentialUi() {
+    const selection = credentialSelection();
+    const isNew = selection.mode === "new";
+    els.newKeyBox.classList.toggle("hidden", !isNew);
+    if (isNew && !els.newKeyName.value.trim()) {
+        els.newKeyName.value = `ui-key-${new Date().toISOString().slice(0, 19).replace(/[-:T]/g, "")}`;
+    }
+    renderCredentialHint();
+    renderRunPlan();
+}
+
+function syncInventoryModeUi() {
+    const custom = getInventoryMode() === "custom";
+    els.customInventoryBox.classList.toggle("hidden", !custom);
+    els.templateInventoryBox.classList.toggle("hidden", custom);
+    if (custom) fillCustomInventory(false);
+    renderRunPlan();
+}
+
+function setStatus(status) {
+    const key = status || "idle";
+    els.runStatus.textContent = STATUS_LABELS[key] || key;
+    els.runStatus.className = `pill ${STATUS_TONES[key] || "idle"}`;
+}
+
+function renderRunMeta() {
+    els.runMeta.replaceChildren();
+    if (!runInfo) {
+        const span = document.createElement("span");
+        span.textContent = "No task started yet.";
+        els.runMeta.append(span);
+        return;
+    }
+
+    addMeta("project", runInfo.projectName || `#${runInfo.projectId}`);
+    addMeta("task", `#${runInfo.taskId}`);
+    addMeta("template", runInfo.templateName);
+    addMeta("servers", runInfo.inventoryName || "template's saved servers");
+    addMeta("login", runInfo.credential || "saved login");
+    if (runInfo.task && runInfo.task.start) {
+        addMeta("started", formatTime(runInfo.task.start));
+    }
+}
+
+function outputHeader() {
+    if (!runInfo) return "";
+    const lines = [
+        `Project: ${runInfo.projectName || `#${runInfo.projectId}`}`,
+        `Task #${runInfo.taskId}  |  ${runInfo.templateName}`,
+        `Servers: ${runInfo.inventoryName || "template's saved servers"}`,
+        `Login: ${runInfo.credential || "saved login"}`,
+    ];
+    return `${lines.join("\n")}\n${"-".repeat(72)}\n`;
+}
+
+function stripAnsi(text) {
+    return String(text)
+        .replace(/\u001b\][^\u0007]*(?:\u0007|\u001b\\)/g, "")
+        .replace(/\u001b\[[0-?]*[ -/]*[@-~]/g, "");
+}
+
+function renderOutput(lines) {
+    const clean = stripAnsi(lines.join("\n"))
+        .replace(/\r\n/g, "\n")
+        .replace(/\r/g, "\n");
+    const text = clean.trim()
+        ? `${outputHeader()}${clean}`
+        : `${outputHeader()}Waiting for the task to produce output...`;
+
+    if (text === lastOutput) return;
+    lastOutput = text;
+    els.output.textContent = text;
+
+    if (els.autoscroll.checked) {
+        els.output.scrollTop = els.output.scrollHeight;
+    }
+    updateOutputTools();
+}
+
+function setInitialOutput(text) {
+    lastOutput = "";
+    els.output.textContent = text;
+    updateOutputTools();
+}
+
+function cancelPoll() {
+    if (pollTimer !== null) {
+        clearTimeout(pollTimer);
+        pollTimer = null;
+    }
+}
+
+function schedulePoll(token, attempt = 0) {
+    cancelPoll();
+    pollTimer = setTimeout(() => pollRun(token, attempt), 1500);
+}
+
+function markSelectedTemplateRun(status) {
+    const template = selectedTemplate();
+    if (template && runInfo) {
+        template.last_task = { id: runInfo.taskId, status };
+        renderTemplateMeta();
+    }
+}
+
+function finishTask(status, outputLines = []) {
+    taskRunning = false;
+    cancelPoll();
+    els.runBtn.disabled = false;
+    els.stopBtn.disabled = true;
+    els.projectSelect.disabled = false;
+    els.templateSelect.disabled = state.templates.length === 0;
+    setStatus(status);
+    showRunResult(status, outputLines);
+    markSelectedTemplateRun(status);
+    updateOutputTools();
+    if (status === "success") {
+        clearError();
+    }
+}
+
+async function pollRun(token, attempt = 0) {
+    if (token !== runToken || !activeTaskId || !runInfo) return;
+
+    const taskId = activeTaskId;
+    const projectId = runInfo.projectId;
+    try {
+        const response = await fetch(
+            `/api/runs/${taskId}?project_id=${encodeURIComponent(projectId)}`,
+            { cache: "no-store" }
+        );
+        const data = await parseJson(response);
+        if (!response.ok) throw new Error(errorMessage(data, response));
+        if (token !== runToken) return;
+
+        runInfo.task = data.task;
+        setStatus(data.task.status);
+        renderRunMeta();
+        renderOutput(data.output || []);
+
+        if (data.finished) {
+            finishTask(data.task.status, data.output || []);
+            return;
+        }
+
+        schedulePoll(token, 0);
+    } catch (error) {
+        if (token !== runToken) return;
+        if (attempt < 5) {
+            cancelPoll();
+            pollTimer = setTimeout(() => pollRun(token, attempt + 1), 1500 + attempt * 500);
+            return;
+        }
+        taskRunning = false;
+        els.runBtn.disabled = false;
+        els.stopBtn.disabled = true;
+        els.projectSelect.disabled = false;
+        els.templateSelect.disabled = state.templates.length === 0;
+        setStatus("error");
+        showError(`Lost connection while polling task output: ${error.message}`);
+    }
+}
+
+async function startRun() {
+    if (!state.projectId) {
+        showError("Choose a project first.");
+        return;
+    }
+
+    const template = selectedTemplate();
+    if (!template) {
+        showError("Choose a task template first.");
+        return;
+    }
+
+    const inventoryMode = getInventoryMode();
+    if (inventoryMode === "custom" && !els.inventoryText.value.trim()) {
+        els.customize.open = true;
+        showError("Add at least one server to your custom list, or switch back to the template's servers.");
+        els.inventoryText.focus();
+        return;
+    }
+
+    const credential = credentialSelection();
+    const newKey =
+        credential.mode === "new"
+            ? {
+                  name: els.newKeyName.value.trim(),
+                  login: els.newKeyLogin.value.trim(),
+                  private_key: els.newKeyPrivate.value,
+                  passphrase: els.newKeyPassphrase.value,
+              }
+            : null;
+
+    if (credential.mode === "new" && !newKey.private_key.trim()) {
+        els.customize.open = true;
+        showError("Paste the private key for the new SSH login, or choose an existing login.");
+        els.newKeyPrivate.focus();
+        return;
+    }
+
+    const projectId = state.projectId;
+    const projectName = state.project ? state.project.name : `#${projectId}`;
+    const payload = {
+        project_id: projectId,
+        template_id: template.id,
+        inventory: {
+            mode: inventoryMode,
+            format: els.inventoryFormat.value,
+            text: els.inventoryText.value,
+            name: els.inventoryName.value.trim(),
+        },
+        credentials: {
+            mode: credential.mode,
+            key_id: credential.keyId,
+            new_key: newKey,
+        },
+    };
+
+    cancelPoll();
+    runToken += 1;
+    const token = runToken;
+    activeTaskId = null;
+    taskRunning = true;
+    runInfo = null;
+    clearError();
+    hideResultBanner();
+    setStatus("starting");
+    ensureRunMetaPlaceholder("Submitting run to Semaphore...");
+    setInitialOutput("Submitting run to Semaphore...");
+    els.runBtn.disabled = true;
+    els.stopBtn.disabled = true;
+    els.projectSelect.disabled = true;
+    els.templateSelect.disabled = true;
+
+    try {
+        const response = await fetch("/api/runs", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(payload),
+        });
+        const data = await parseJson(response);
+        if (!response.ok) throw new Error(errorMessage(data, response));
+
+        activeTaskId = data.task_id;
+        runInfo = {
+            taskId: data.task_id,
+            projectId: (data.project && data.project.id) || projectId,
+            projectName: (data.project && data.project.name) || projectName,
+            templateName: (data.template && data.template.name) || template.name,
+            inventoryName: data.inventory_name || (inventoryMode === "template" ? "template's saved servers" : "custom server list"),
+            credential: data.credential || "saved login",
+            task: { status: data.status || "waiting" },
+        };
+        setStatus(data.status || "waiting");
+        renderRunMeta();
+        setInitialOutput(`${outputHeader()}Waiting for the task to produce output...`);
+        updateOutputTools();
+        els.stopBtn.disabled = false;
+        schedulePoll(token, 0);
+    } catch (error) {
+        taskRunning = false;
+        runInfo = null;
+        els.runBtn.disabled = false;
+        els.stopBtn.disabled = true;
+        els.projectSelect.disabled = false;
+        els.templateSelect.disabled = state.templates.length === 0;
+        setStatus("idle");
+        renderRunMeta();
+        setInitialOutput("The run could not be started. See the error above the Run now button.");
+        showError(`Could not start the run.\n\n${error.message}`);
+    }
+}
+
+function ensureRunMetaPlaceholder(text) {
+    els.runMeta.replaceChildren();
+    const span = document.createElement("span");
+    span.textContent = text;
+    els.runMeta.append(span);
+}
+
+async function stopRun() {
+    if (!activeTaskId || !taskRunning || !runInfo) return;
+    const projectId = runInfo.projectId;
+    els.stopBtn.disabled = true;
+    try {
+        const response = await fetch(
+            `/api/runs/${activeTaskId}/stop?project_id=${encodeURIComponent(projectId)}`,
+            { method: "POST" }
+        );
+        const data = await parseJson(response);
+        if (!response.ok) throw new Error(errorMessage(data, response));
+        setStatus("stopping");
+    } catch (error) {
+        els.stopBtn.disabled = false;
+        showError(error.message);
+    }
+}
+
+async function loadState(projectId = state.projectId, allowFallback = true) {
+    els.refreshBtn.disabled = true;
+    els.projectSelect.disabled = true;
+    try {
+        const query = projectId ? `?project_id=${encodeURIComponent(projectId)}` : "";
+        const response = await fetch(`/api/state${query}`, { cache: "no-store" });
+        const data = await parseJson(response);
+        if (!response.ok) {
+            const error = new Error(errorMessage(data, response));
+            error.status = response.status;
+            throw error;
+        }
+
+        state.projects = data.projects || [];
+        state.project = data.project || null;
+        state.projectId = state.project ? state.project.id : null;
+        state.templates = data.templates || [];
+        state.inventories = data.inventories || [];
+        state.keys = data.keys || [];
+        state.repositories = data.repositories || [];
+        state.semaphoreUrl = data.semaphore_url || "";
+        state.templates.sort((a, b) => a.name.localeCompare(b.name));
+
+        els.projectBadge.textContent = state.project ? state.project.name : "project";
+        setConnection(
+            true,
+            `${state.project ? state.project.name : "Semaphore"} - ${prettyHost(state.semaphoreUrl)}`
+        );
+        els.semaphoreLink.href = state.semaphoreUrl;
+
+        populateProjects();
+        populateTemplates();
+        populateKeys();
+        renderSelectedTemplate(!loadedOnce);
+        loadedOnce = true;
+        localStorage.setItem(PROJECT_STORAGE_KEY, String(state.projectId));
+        els.runBtn.disabled = taskRunning || !state.templates.length;
+
+        if (!state.templates.length) {
+            showError(
+                `No task templates were found in project "${state.project ? state.project.name : state.projectId}". ` +
+                    "Create one in Semaphore or choose another project."
+            );
+        } else {
+            clearError();
+        }
+        renderRunMeta();
+    } catch (error) {
+        if (projectId && error.status === 404 && allowFallback) {
+            // The remembered project was deleted: fall back to the default.
+            localStorage.removeItem(PROJECT_STORAGE_KEY);
+            return loadState(null, false);
+        }
+
+        setConnection(false, "Semaphore unavailable");
+        els.projectBadge.textContent = "offline";
+        els.templateSelect.disabled = true;
+        els.runBtn.disabled = true;
+        if (state.projectId) {
+            els.projectSelect.value = String(state.projectId);
+        }
+        showError(
+            `${error.message}\n\nStart the stack with "docker compose up -d" and seed it with "python scripts/bootstrap_semaphore.py".`
+        );
+    } finally {
+        els.refreshBtn.disabled = false;
+        if (state.projects.length) {
+            els.projectSelect.disabled = taskRunning;
+        }
+    }
+}
+
+els.projectSelect.addEventListener("change", async () => {
+    if (taskRunning) return;
+    const projectId = Number(els.projectSelect.value) || null;
+    resetRunView();
+    await loadState(projectId);
+});
+
+els.templateSelect.addEventListener("change", () => {
+    clearError();
+    hideResultBanner();
+    renderSelectedTemplate(true);
+});
+
+document.querySelectorAll('input[name="inventory-mode"]').forEach((input) => {
+    input.addEventListener("change", () => {
+        syncInventoryModeUi();
+        renderTemplateInventory();
+        renderCredentialHint();
+    });
+});
+
+els.credentialSelect.addEventListener("change", updateCredentialUi);
+els.refreshBtn.addEventListener("click", () => loadState(state.projectId));
+els.runBtn.addEventListener("click", startRun);
+els.stopBtn.addEventListener("click", stopRun);
+els.resetInventoryBtn.addEventListener("click", () => {
+    const templateMode = document.querySelector(
+        'input[name="inventory-mode"][value="template"]'
+    );
+    if (templateMode) templateMode.checked = true;
+    syncInventoryModeUi();
+    renderTemplateInventory();
+    renderCredentialHint();
+    clearError();
+});
+els.inventoryText.addEventListener("input", renderRunPlan);
+els.inventoryFormat.addEventListener("change", renderRunPlan);
+els.newKeyName.addEventListener("input", renderRunPlan);
+els.copyBtn.addEventListener("click", copyLog);
+els.downloadBtn.addEventListener("click", downloadLog);
+els.autoscroll.addEventListener("change", () => {
+    if (els.autoscroll.checked) {
+        els.output.scrollTop = els.output.scrollHeight;
+    }
+});
+
+document.addEventListener("keydown", (event) => {
+    if ((event.ctrlKey || event.metaKey) && event.key === "Enter" && !els.runBtn.disabled) {
+        event.preventDefault();
+        startRun();
+    }
+});
+
+const storedProject = Number(localStorage.getItem(PROJECT_STORAGE_KEY));
+loadState(Number.isInteger(storedProject) && storedProject > 0 ? storedProject : null);

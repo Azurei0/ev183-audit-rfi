@@ -1,0 +1,256 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Semaphore Runner</title>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%2338bdf8'/%3E%3Cpath d='M24 16l24 16-24 16z' fill='%23071322'/%3E%3C/svg%3E" />
+    <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+    <header class="topbar">
+        <div class="brand">
+            <div class="brand-mark" aria-hidden="true">&#9654;</div>
+            <div>
+                <h1>Semaphore Runner</h1>
+                <p>Run Ansible templates without needing to be an Ansible expert</p>
+            </div>
+        </div>
+        <div class="connection">
+            <span id="connection-dot" class="dot idle" aria-hidden="true"></span>
+            <span id="connection-text">Connecting&hellip;</span>
+            <a id="semaphore-link" class="ghost-btn hidden" href="#" target="_blank" rel="noreferrer">
+                Open Semaphore &#8599;
+            </a>
+            <button id="refresh-btn" class="ghost-btn" type="button">Refresh</button>
+        </div>
+    </header>
+
+    <main class="layout">
+        <section class="card form-card">
+            <div class="card-head">
+                <div>
+                    <h2>Run an Ansible template</h2>
+                    <p class="subtitle">A template already includes its playbook, servers and login.</p>
+                </div>
+                <span id="project-badge" class="badge">loading</span>
+            </div>
+
+            <div class="steps" aria-label="How to run a template">
+                <div class="step">
+                    <span class="step-num">1</span>
+                    <div><strong>Pick a project</strong><small>Where the job lives</small></div>
+                </div>
+                <div class="step">
+                    <span class="step-num">2</span>
+                    <div><strong>Pick a template</strong><small>What Ansible runs</small></div>
+                </div>
+                <div class="step">
+                    <span class="step-num">3</span>
+                    <div><strong>Press Run now</strong><small>The defaults are fine</small></div>
+                </div>
+            </div>
+
+            <label class="field">
+                <span class="label">Project</span>
+                <select id="project-select" disabled>
+                    <option>Loading projects&hellip;</option>
+                </select>
+            </label>
+
+            <label class="field">
+                <span class="label">Task template</span>
+                <select id="template-select" disabled>
+                    <option>Loading templates&hellip;</option>
+                </select>
+            </label>
+            <div id="template-meta" class="chips"></div>
+
+            <div class="run-plan" id="run-plan">
+                <div class="run-plan-head">What will run</div>
+                <div class="plan-row">
+                    <span class="plan-label">Servers</span>
+                    <span class="plan-value" id="plan-servers">&mdash;</span>
+                </div>
+                <div class="plan-row">
+                    <span class="plan-label">Login</span>
+                    <span class="plan-value" id="plan-login">&mdash;</span>
+                </div>
+                <div class="plan-row">
+                    <span class="plan-label">Playbook</span>
+                    <span class="plan-value plan-mono" id="plan-playbook">&mdash;</span>
+                </div>
+            </div>
+
+            <details class="disclosure" id="customize">
+                <summary class="disclosure-summary">
+                    <span>
+                        <span class="disclosure-title">Change servers or login</span>
+                        <span class="disclosure-tag">optional</span>
+                    </span>
+                    <span class="disclosure-chevron" aria-hidden="true"></span>
+                </summary>
+                <div class="disclosure-body">
+                    <p class="hint intro-hint">
+                        You can leave this closed. It is only needed when the template's saved
+                        server list or login is not the one you want.
+                    </p>
+
+                    <fieldset class="group">
+                        <legend>Servers <span class="muted">(Ansible inventory)</span></legend>
+                        <div class="segmented" id="inventory-mode">
+                            <label>
+                                <input type="radio" name="inventory-mode" value="template" checked />
+                                <span>Use template's servers</span>
+                            </label>
+                            <label>
+                                <input type="radio" name="inventory-mode" value="custom" />
+                                <span>Enter my own list</span>
+                            </label>
+                        </div>
+
+                        <div id="template-inventory-box" class="info-box">
+                            <div class="info-row">
+                                <span class="info-label">Server list</span>
+                                <span id="template-inventory-name">&mdash;</span>
+                            </div>
+                            <div class="info-row">
+                                <span class="info-label">Login</span>
+                                <span id="template-inventory-key">&mdash;</span>
+                            </div>
+                            <pre id="template-inventory-preview" class="inventory-preview"></pre>
+                        </div>
+
+                        <div id="custom-inventory-box" class="hidden">
+                            <div class="two-col">
+                                <label class="field">
+                                    <span class="label">Format</span>
+                                    <select id="inventory-format">
+                                        <option value="ini">INI (simple text)</option>
+                                        <option value="yaml">YAML</option>
+                                    </select>
+                                </label>
+                                <label class="field">
+                                    <span class="label">Name this list <span class="muted">optional</span></span>
+                                    <input id="inventory-name" type="text" placeholder="Auto-named for this run" />
+                                </label>
+                            </div>
+                            <label class="field">
+                                <span class="label">Servers</span>
+                                <textarea id="inventory-text" rows="7" spellcheck="false"
+                                    placeholder="[demo]&#10;ssh-target ansible_host=ssh-target ansible_user=ansible"></textarea>
+                            </label>
+                            <div class="inline-actions">
+                                <button id="reset-inventory-btn" class="ghost-btn" type="button">
+                                    Use template's servers instead
+                                </button>
+                            </div>
+                            <p class="hint">
+                                This list is saved as a new inventory for this run. One hostname per
+                                line is enough, for example <code>server1.example.com</code>.
+                            </p>
+                        </div>
+                    </fieldset>
+
+                    <fieldset class="group">
+                        <legend>Login <span class="muted">(SSH key or password)</span></legend>
+                        <select id="credential-select">
+                            <option value="inventory">Use saved login (recommended)</option>
+                            <option value="none">No login</option>
+                            <optgroup label="Existing project keys" id="key-options"></optgroup>
+                            <option value="new">Create a new SSH key&hellip;</option>
+                        </select>
+                        <p id="credential-hint" class="hint">
+                            Uses the login already saved with this template.
+                        </p>
+
+                        <div id="new-key-box" class="new-key hidden">
+                            <div class="two-col">
+                                <label class="field">
+                                    <span class="label">Key name</span>
+                                    <input id="new-key-name" type="text" placeholder="ui-key" />
+                                </label>
+                                <label class="field">
+                                    <span class="label">SSH login <span class="muted">username</span></span>
+                                    <input id="new-key-login" type="text" placeholder="ansible" />
+                                </label>
+                            </div>
+                            <label class="field">
+                                <span class="label">Private key <span class="required">required</span></span>
+                                <textarea id="new-key-private" rows="5" spellcheck="false"
+                                    placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"></textarea>
+                            </label>
+                            <label class="field">
+                                <span class="label">Passphrase <span class="muted">optional</span></span>
+                                <input id="new-key-passphrase" type="password" autocomplete="new-password" />
+                            </label>
+                        </div>
+                    </fieldset>
+                </div>
+            </details>
+
+            <button id="run-btn" class="primary" type="button" disabled>Run now</button>
+            <p id="run-note" class="run-note">
+                This run uses the template's saved servers and login.
+            </p>
+            <div id="form-error" class="alert hidden" role="alert"></div>
+
+            <details class="glossary">
+                <summary>New to Ansible? The terms in plain English</summary>
+                <dl>
+                    <dt>Template</dt>
+                    <dd>A saved job that combines a playbook, a server list and a login.</dd>
+                    <dt>Playbook</dt>
+                    <dd>The set of steps Ansible performs on the servers.</dd>
+                    <dt>Inventory</dt>
+                    <dd>The list of servers (and their addresses) Ansible connects to.</dd>
+                    <dt>Credentials</dt>
+                    <dd>The SSH key or password Ansible uses to log in to those servers.</dd>
+                </dl>
+            </details>
+        </section>
+
+        <section class="card output-card">
+            <div class="card-head">
+                <div>
+                    <h2>Run output</h2>
+                    <p class="subtitle">The live log returned by the Semaphore task API.</p>
+                </div>
+                <span id="run-status" class="pill idle">Idle</span>
+            </div>
+
+            <div id="result-banner" class="result-banner hidden" role="status">
+                <strong id="result-title"></strong>
+                <p id="result-detail"></p>
+                <ul id="result-tips"></ul>
+            </div>
+
+            <div class="output-toolbar">
+                <div id="run-meta" class="run-meta">
+                    <span>No task started yet.</span>
+                </div>
+                <div class="toolbar-actions">
+                    <button id="copy-btn" class="ghost-btn" type="button" disabled>Copy log</button>
+                    <button id="download-btn" class="ghost-btn" type="button" disabled>Download</button>
+                </div>
+            </div>
+
+            <pre id="output" class="terminal" aria-live="polite">Your Ansible output will appear here. Press "Run now" to start.</pre>
+
+            <div class="output-foot">
+                <button id="stop-btn" class="danger" type="button" disabled>Stop task</button>
+                <label class="check">
+                    <input id="autoscroll" type="checkbox" checked />
+                    Auto-scroll
+                </label>
+            </div>
+        </section>
+    </main>
+
+    <footer>
+        Demo UI for <strong>Semaphore UI</strong> &middot; API-backed task templates, inventories and credentials.
+    </footer>
+
+    <script src="/static/app.js"></script>
+</body>
+</html>

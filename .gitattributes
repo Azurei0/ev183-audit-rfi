@@ -1,0 +1,12 @@
+* text=auto
+
+# Keep Linux shell scripts and containers on LF even when cloned on Windows.
+*.sh text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+Dockerfile text eol=lf
+docker/** text eol=lf
+scripts/*.sh text eol=lf
+
+# PowerShell scripts are Windows-native.
+*.ps1 text eol=crlf

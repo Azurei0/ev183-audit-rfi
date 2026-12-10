@@ -1,0 +1,11 @@
+.env
+.venv/
+.state/
+audit-output/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Proprietary playbook payloads stay local; see ansible/files/README.md.
+/ansible/files/*.zip
+/file/

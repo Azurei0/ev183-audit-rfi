@@ -1,0 +1,153 @@
+---
+# EV183 audit RFI playbook
+#
+# Put the script package next to this playbook:
+#   ansible/files/secng-1.56.zip
+#
+# The script is executed from its own directory (it needs etc/global.rc) and
+# writes its results to secng-1.56/output. The results are fetched back to the
+# Semaphore server under /audit-output/<hostname>/ (mounted as ./audit-output
+# on Windows). Adjust local_output_root if you run this outside the demo.
+- name: EV183 audit RFI playbook
+  hosts: all
+  become: true
+  gather_facts: false
+
+  vars:
+    script_archive: "secng-1.56.zip"
+    script_src: "{{ playbook_dir }}/files/{{ script_archive }}"
+
+    project_dir: "/tmp/audit"
+    script_dir: "secng-1.56"
+    script_entrypoint: "secng.sh"
+    script_args: ""
+
+    script_remote_output: "{{ project_dir }}/{{ script_dir }}/output"
+
+    local_output_root: "/audit-output"
+    script_pull_dest: "{{ local_output_root }}/{{ inventory_hostname }}"
+
+    # Set to true if the remote /tmp/audit directory should be removed after
+    # the output has been fetched.
+    cleanup_remote: false
+
+  tasks:
+    - name: Check that the script archive exists
+      ansible.builtin.stat:
+        path: "{{ script_src }}"
+      delegate_to: localhost
+      become: false
+      register: script_archive_stat
+
+    - name: Stop when the script archive is missing
+      ansible.builtin.fail:
+        msg: >-
+          Script archive not found at {{ script_src }}.
+          Put {{ script_archive }} in the ansible/files/ folder next to this playbook.
+      when: not script_archive_stat.stat.exists
+
+    - name: Create local output directory
+      ansible.builtin.file:
+        state: directory
+        mode: "0775"
+        path: "{{ script_pull_dest }}"
+      delegate_to: localhost
+      become: false
+
+    - name: Create remote working directory
+      ansible.builtin.file:
+        state: directory
+        mode: "0775"
+        path: "{{ project_dir }}"
+
+    - name: Transfer script archive
+      ansible.builtin.copy:
+        src: "{{ script_src }}"
+        dest: "{{ project_dir }}/{{ script_archive }}"
+        mode: "0644"
+
+    - name: Unarchive script
+      ansible.builtin.unarchive:
+        src: "{{ project_dir }}/{{ script_archive }}"
+        dest: "{{ project_dir }}"
+        remote_src: true
+
+    - name: Make script executable
+      ansible.builtin.file:
+        state: file
+        path: "{{ project_dir }}/{{ script_dir }}/{{ script_entrypoint }}"
+        mode: "0775"
+
+    - name: Execute audit script
+      ansible.builtin.shell:
+        cmd: "./{{ script_entrypoint }} {{ script_args | default('') }}"
+        chdir: "{{ project_dir }}/{{ script_dir }}"
+      register: script_result
+      changed_when: true
+      # Some audit tools return a non-zero code when they find something.
+      # Fetch the output first, then fail at the end if the code is non-zero.
+      failed_when: false
+
+    - name: Show script output
+      ansible.builtin.debug:
+        msg:
+          stdout: "{{ script_result.stdout_lines }}"
+          stderr: "{{ script_result.stderr_lines }}"
+          return_code: "{{ script_result.rc }}"
+
+    - name: Save execution log next to the audit output
+      ansible.builtin.copy:
+        content: |
+          Host: {{ inventory_hostname }}
+          Return code: {{ script_result.rc }}
+          Command: {{ script_result.cmd }}
+          Started: {{ script_result.start }}
+          Ended: {{ script_result.end }}
+
+          --- STDOUT ---
+          {{ script_result.stdout }}
+          --- STDERR ---
+          {{ script_result.stderr }}
+        dest: "{{ script_pull_dest }}/ansible-execution.log"
+        mode: "0644"
+      delegate_to: localhost
+      become: false
+
+    - name: Find generated output files
+      ansible.builtin.find:
+        paths: "{{ script_remote_output }}"
+        file_type: any
+        recurse: true
+      register: audit_output_files
+
+    - name: Fetch audit output files back to the Semaphore host
+      ansible.builtin.fetch:
+        src: "{{ item.path }}"
+        dest: "{{ script_pull_dest }}/"
+        flat: true
+      loop: "{{ audit_output_files.files }}"
+      loop_control:
+        label: "{{ item.path }}"
+      when: item.isreg | default(false)
+
+    - name: Warn when the script produced no output
+      ansible.builtin.debug:
+        msg: "No files were found in {{ script_remote_output }}."
+      when: audit_output_files.matched | int == 0
+
+    - name: Show where the output was saved
+      ansible.builtin.debug:
+        msg: "Audit output copied to {{ script_pull_dest }} (host: {{ inventory_hostname }})."
+
+    - name: Fail when the script returned a non-zero exit code
+      ansible.builtin.fail:
+        msg: >-
+          The audit script exited with code {{ script_result.rc }}.
+          The output was copied to {{ script_pull_dest }} before failing.
+      when: script_result.rc | int != 0
+
+    - name: Clean up the remote working directory
+      ansible.builtin.file:
+        state: absent
+        path: "{{ project_dir }}"
+      when: cleanup_remote | bool

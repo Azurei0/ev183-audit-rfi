@@ -1,0 +1,45 @@
+---
+# Replace the tasks below with your own playbook.
+# This file is mounted read-only into Semaphore, but Semaphore reads it fresh
+# on every run, so you can edit it and press "Run now" again without restarting.
+- name: Test VM playbook
+  hosts: all
+  become: true
+  gather_facts: true
+
+  tasks:
+    - name: Show the target machine
+      ansible.builtin.debug:
+        msg:
+          - "Host: {{ inventory_hostname }}"
+          - "OS: {{ ansible_facts['distribution'] }} {{ ansible_facts['distribution_version'] }}"
+          - "User: {{ ansible_facts['user_id'] }} (become: {{ ansible_facts['env']['USER'] | default('root') }})"
+
+    - name: Create a marker file on the test VM
+      ansible.builtin.copy:
+        dest: /tmp/semaphore-playbook-test.txt
+        content: |
+          This file was created by Ansible via Semaphore.
+          Playbook: my-playbook.yml
+          Host: {{ inventory_hostname }}
+          Time: {{ ansible_facts['date_time']['iso8601'] }}
+        mode: "0644"
+
+    - name: Read the marker file back
+      ansible.builtin.command: cat /tmp/semaphore-playbook-test.txt
+      register: marker
+      changed_when: false
+
+    - name: Show the marker file
+      ansible.builtin.debug:
+        var: marker.stdout_lines
+
+    - name: Check systemd
+      ansible.builtin.command: systemctl is-system-running
+      register: systemd_state
+      changed_when: false
+      failed_when: false
+
+    - name: Show systemd state
+      ansible.builtin.debug:
+        msg: "systemd: {{ systemd_state.stdout | default('not available') }}"
