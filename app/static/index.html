@@ -80,6 +80,10 @@
                     <span class="plan-label">Sudo</span>
                     <span class="plan-value" id="plan-sudo">&mdash;</span>
                 </div>
+                <div class="plan-row hidden" id="plan-vault-row">
+                    <span class="plan-label">Vault</span>
+                    <span class="plan-value" id="plan-vault">&mdash;</span>
+                </div>
                 <div class="plan-row hidden" id="plan-limit-row">
                     <span class="plan-label">Limit</span>
                     <span class="plan-value" id="plan-limit">&mdash;</span>
@@ -249,6 +253,80 @@
                 </div>
             </details>
 
+            <details class="disclosure" id="vault-options">
+                <summary class="disclosure-summary">
+                    <span>
+                        <span class="disclosure-title">Ansible Vault</span>
+                        <span class="disclosure-tag">vault &amp; credentials</span>
+                    </span>
+                    <span class="disclosure-chevron" aria-hidden="true"></span>
+                </summary>
+                <div class="disclosure-body">
+                    <p class="hint intro-hint">
+                        Ansible Vault decrypts encrypted variables or files in a playbook.
+                        Vaults are saved on the selected template, so this run and later runs
+                        use them automatically.
+                    </p>
+
+                    <fieldset class="group">
+                        <legend>Vaults on this template</legend>
+                        <div class="info-box" id="template-vaults-box">
+                            <div id="template-vault-list"></div>
+                            <p id="template-vault-empty" class="hint">
+                                No vaults attached to this template yet.
+                            </p>
+                        </div>
+                    </fieldset>
+
+                    <fieldset class="group">
+                        <legend>Create or attach a vault</legend>
+                        <div class="two-col">
+                            <label class="field">
+                                <span class="label">Vault ID <span class="muted">default if blank</span></span>
+                                <input id="vault-name" type="text" autocomplete="off" spellcheck="false"
+                                    placeholder="default" disabled />
+                            </label>
+                            <label class="field">
+                                <span class="label">Vault password credential</span>
+                                <select id="vault-credential-select">
+                                    <option value="none">Do not add a vault</option>
+                                    <optgroup label="Existing password keys" id="vault-key-options"></optgroup>
+                                    <option value="new">Create a new vault credential&hellip;</option>
+                                </select>
+                            </label>
+                        </div>
+
+                        <div id="new-vault-key-box" class="new-key hidden">
+                            <div class="two-col">
+                                <label class="field">
+                                    <span class="label">Credential name</span>
+                                    <input id="new-vault-name" type="text" placeholder="ui-vault" />
+                                </label>
+                                <label class="field">
+                                    <span class="label">Vault password <span class="required">required</span></span>
+                                    <input id="new-vault-password" type="password" autocomplete="new-password" />
+                                </label>
+                            </div>
+                            <p class="hint">
+                                Creates a login/password key in Semaphore; its password is used as
+                                the Ansible Vault password.
+                            </p>
+                        </div>
+
+                        <div class="inline-actions">
+                            <button id="save-vault-btn" class="ghost-btn" type="button" disabled>
+                                Save vault to template
+                            </button>
+                        </div>
+                        <p id="vault-hint" class="hint">
+                            Choose a credential to add a vault, or leave as
+                            &ldquo;Do not add a vault&rdquo; to keep the template&rsquo;s existing vaults.
+                        </p>
+                        <p id="vault-status" class="hint vault-status hidden" role="status"></p>
+                    </fieldset>
+                </div>
+            </details>
+
             <details class="disclosure" id="run-options">
                 <summary class="disclosure-summary">
                     <span>
@@ -312,6 +390,8 @@
                     <dd>The SSH key or password Ansible uses to log in to those servers.</dd>
                     <dt>Sudo credential</dt>
                     <dd>The password Ansible uses when a task needs to become root or another admin user.</dd>
+                    <dt>Ansible Vault</dt>
+                    <dd>An optional password that unlocks encrypted variables or files in a playbook.</dd>
                 </dl>
             </details>
         </section>

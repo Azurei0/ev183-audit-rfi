@@ -370,10 +370,25 @@ select optgroup {
     padding: 2px 0;
 }
 
+.info-row + .info-row {
+    margin-top: 5px;
+    padding-top: 7px;
+    border-top: 1px dashed rgba(31, 48, 75, 0.75);
+}
+
 .info-row > :last-child {
     text-align: right;
     color: #cfdcee;
     overflow-wrap: anywhere;
+}
+
+.info-box > .hint:only-child,
+#template-vault-empty {
+    margin-top: 0;
+}
+
+.vault-status {
+    color: var(--ok);
 }
 
 .info-label {

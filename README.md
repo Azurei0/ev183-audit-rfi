@@ -8,6 +8,7 @@ It covers the full workflow requested:
 - reuse an **existing inventory** from the project (the template's inventory is preselected) or enter a **custom inventory** (INI or YAML),
 - optionally use **custom managed-host credentials** — inherit the inventory key, use no credentials, pick an existing key, or create a new SSH key from the browser,
 - optionally choose a **sudo (become) credential** — inherit the inventory's sudo credential, use no sudo password, pick an existing password key, or create a new sudo password,
+- optionally create an **Ansible Vault** and **vault credential** — choose or create a login/password key, attach a vault ID to the selected template, and use it with the next inventory run,
 - optionally set an Ansible **host limit** and choose **debug verbosity** (`-v` to `-vvvvvv`) when the template allows those overrides,
 - start a task and **poll its output** until it finishes,
 - comes with a disposable **Docker Compose test environment**: Semaphore UI, two demo projects, demo Ansible templates (SSH and local/no-credentials), a small SSH target host, and an **Ubuntu 24.04 test VM** for your own playbooks.
@@ -135,6 +136,7 @@ credentials** — requires task-level inventory override support:
 |---|---|
 | Template `task_params` | v2.11+ |
 | `allow_override_inventory` + task `inventory_id` override | **v2.13.0+** |
+| Template vaults (`vaults` on the template API) | **v2.13.0+** |
 
 **Minimum supported version: Semaphore UI v2.13.0.**
 
@@ -326,9 +328,9 @@ If you use a real Git repository later, set the repository URL to the Git URL, c
 The UI is designed so someone who has never used Ansible can safely run a template:
 
 - A **three-step guide** says exactly what to do: pick a project, pick a template, press **Run now**.
-- **“What will run”** shows the servers, login, sudo, any limit/verbosity and the playbook before anything starts.
-- Server, login and sudo overrides are hidden behind a collapsed **“Change servers, login or sudo”** section. Limit and debug verbosity live in a separate collapsed **“Run options”** section. Most users never need either.
-- Technical terms are explained in a short **“New to Ansible?”** glossary: template, playbook, inventory, credentials, sudo credential.
+- **“What will run”** shows the servers, login, sudo, any vaults, limit/verbosity and the playbook before anything starts.
+- Server, login and sudo overrides are hidden behind a collapsed **“Change servers, login or sudo”** section. Vault management lives in **“Ansible Vault”** and limit/debug controls live in **“Run options”**. Most users never need them.
+- Technical terms are explained in a short **“New to Ansible?”** glossary: template, playbook, inventory, credentials, sudo credential, Ansible Vault.
 - The run button validates common mistakes first (no servers, no private key, no sudo password, missing inventory) and points at the field to fix.
 - **Run result banners** replace bare exit codes with plain-language outcomes and suggestions:
   - login rejected → check the username/key,
@@ -343,16 +345,21 @@ The UI is designed so someone who has never used Ansible can safely run a templa
 
 1. **Project** — the dropdown lists every project visible to the Semaphore user (admin sees all). The initial project is `SEMAPHORE_PROJECT` from `.env`; the last selection is remembered in the browser. Switching projects reloads templates, inventories, keys and repositories for that project.
 2. **Task template** — fetch the selected project's templates and choose one. `Demo Project` seeds `Demo: Connectivity check` (Ansible over SSH to `ssh-target`), `Demo: Local check` (runs inside the Semaphore container, no managed-host credentials), and `Test VM: My playbook` (your editable playbook against the Ubuntu test VM). The chips show the playbook, inventory, repository and last run status.
-3. **Check “What will run”** — confirms the server list, login, sudo credential, any limit/verbosity and the playbook. For the demo, the defaults are already correct, so you can press **Run now** immediately.
+3. **Check “What will run”** — confirms the server list, login, sudo credential, any vaults, limit/verbosity and the playbook. For the demo, the defaults are already correct, so you can press **Run now** immediately.
 4. **Optional overrides** — open **Change servers, login or sudo** only when needed:
    - *Servers*: choose **Existing inventory** (defaults to the template's inventory; you can reuse any inventory in the project) or **Custom list** (paste INI/YAML). An existing inventory is reused directly with no copy unless you also change login/sudo. A custom list is saved as a new inventory for the run and is pre-filled from the template.
    - *Login*: keep the saved inventory login (recommended), choose another existing key, use no login, or paste a new SSH private key. The backend creates the key in Semaphore and attaches it to the run's inventory.
    - *Sudo credential*: keep the inventory's sudo credential (recommended), use no sudo password (for passwordless sudo), choose an existing password key, or add a new sudo password (name, sudo user such as `root`, password). This maps to Semaphore's inventory `become_key_id`.
-5. **Run options (optional)** — open **Run options** to control Ansible execution:
+5. **Ansible Vault (optional)** — open **Ansible Vault** when a playbook uses encrypted variables or files:
+   - *Vaults on this template* lists the vaults already saved on the selected template. They are used automatically for every run; no step is needed to “turn them on”.
+   - To **create a vault**, choose **Create a new vault credential…**, enter a credential name and vault password, optionally enter a vault ID (leave blank for the default vault ID), then press **Save vault to template** or simply **Run now**. The backend creates a Semaphore `login_password` key and attaches it as a template vault.
+   - You can also reuse an existing password key, or choose a vault ID that already exists on the template to replace its credential. Vaults are saved on the selected template and apply to future runs too; the password is submitted to Semaphore and never returned to the browser.
+   - The vault is sent to Ansible as `--vault-id=<id>@prompt` and works with the selected existing inventory, a custom inventory, login/sudo overrides, limits and debug verbosity.
+6. **Run options (optional)** — open **Run options** to control Ansible execution:
    - *Host limit*: hosts, groups or patterns separated by commas (passed as `--limit`). Enabled only when the template has **Allow override limit**; leave blank to use the template's default limit or all inventory hosts.
    - *Debug verbosity*: **Off** or levels 1–6, mapping to `-v`, `-vv`, … `-vvvvvv`. Level 4 is Semaphore's default when debug is enabled. Enabled only when the template has **Allow debug**.
    - Both appear in **“What will run”** when set and in the run output header.
-6. **Run now** — a Semaphore task is created, the status pill follows `waiting → running → success/error`, and the Ansible output appears in the terminal panel. **Stop task** asks Semaphore to stop the run.
+7. **Run now** — a Semaphore task is created, the status pill follows `waiting → running → success/error`, and the Ansible output appears in the terminal panel. **Stop task** asks Semaphore to stop the run.
 
 Templates, inventories and access keys are always scoped to the selected project.
 
@@ -381,10 +388,13 @@ The app uses these Semaphore v2 endpoints:
 | `POST` | `/api/auth/login` | create a session cookie (or use `SEMAPHORE_API_TOKEN`) |
 | `GET` | `/api/projects` | project dropdown + resolve `SEMAPHORE_PROJECT` |
 | `GET` | `/api/project/{id}/templates` | template dropdown |
+| `GET` | `/api/project/{id}/templates/{template_id}` | full template details, including its `vaults` |
+| `PUT` | `/api/project/{id}/templates/{template_id}` | save template vaults while preserving all other template fields |
 | `GET` | `/api/project/{id}/inventory` | template/existing inventory and credential info |
 | `POST` | `/api/project/{id}/inventory` | create a custom inventory or an override copy |
 | `GET` | `/api/project/{id}/keys` | list existing login and password keys |
-| `POST` | `/api/project/{id}/keys` | create a new SSH key or login/password key (including sudo) |
+| `POST` | `/api/project/{id}/keys` | create a new SSH key or login/password key (including sudo and vault credentials) |
+| `DELETE` | `/api/project/{id}/keys/{key_id}` | roll back a new vault credential if saving the template fails |
 | `GET` | `/api/project/{id}/repositories` | template metadata |
 | `POST` | `/api/project/{id}/tasks` | start a task, optionally with `inventory_id` |
 | `GET` | `/api/project/{id}/tasks/{task_id}` | task status |
@@ -407,6 +417,12 @@ The app uses these Semaphore v2 endpoints:
    - `options.limit` becomes `params.limit` (array of host patterns). It overrides the template's default limit only when `allow_override_limit` is enabled. An empty list leaves the template default/all hosts untouched.
    - `options.debug_level` (0–6) becomes `params.debug: true` and `params.debug_level: N` when `N > 0`; Semaphore passes the corresponding `-v`…`-vvvvvv` flag to `ansible-playbook`. It requires `allow_debug`.
    - The backend validates the level (0–6) and the template flags before creating the task.
+8. **Ansible Vault** uses Semaphore's template `vaults`:
+   - Each vault entry has a vault ID (`name: null` means `default`), `type: "password"`, and a `vault_key_id` pointing to a project `login_password` key. Semaphore adds `--vault-id=<id>@prompt` for each vault and answers the prompt through its task input handling, so the password is not written to a file and is never returned by the API.
+   - Because vaults belong to a template, the backend reads the full template with `GET /api/project/{id}/templates/{template_id}`, updates its `vaults` array, and writes it back with `PUT` while preserving every other template field. Existing vault IDs are updated in place; new IDs are appended. Vaults stay attached to the template for future runs.
+   - `POST /api/vaults` creates an optional new vault credential (`new_credential`) and attaches/replaces the vault. `POST /api/runs` accepts the same optional `vault` object and applies it before starting the task; when omitted, any vaults already on the template are used automatically.
+   - Vault credentials must be `login_password` keys; the backend rejects SSH or other key types with a clear 400 error. Template `vaults` are loaded for each template in `/api/state` because Semaphore's template collection endpoint does not include them.
+   - Ansible Vault is available for Ansible templates only. Script-based vaults created in Semaphore itself are shown and used automatically.
 
 Everything is project-scoped: the UI passes the selected project's id to `/api/state` and `/api/runs`, and task polling is scoped to the project that owns the task.
 
@@ -414,8 +430,9 @@ Everything is project-scoped: the UI passes the selected project's id to `/api/s
 
 | Method | Path | Purpose |
 |---|---|---|
-| `GET` | `/api/state?project_id=2` | projects, selected project, templates, inventories, keys, repositories |
-| `POST` | `/api/runs` | reuse/create inventory and keys as needed, apply limit/debug options, start a task (`project_id` in body) |
+| `GET` | `/api/state?project_id=2` | projects, selected project, templates (with vault metadata), inventories, keys, repositories |
+| `POST` | `/api/vaults` | create an optional vault credential and attach/update a template vault |
+| `POST` | `/api/runs` | reuse/create inventory and keys as needed, apply optional vault and limit/debug options, start a task (`project_id` in body) |
 | `GET` | `/api/runs/{task_id}?project_id=2` | status + output |
 | `POST` | `/api/runs/{task_id}/stop?project_id=2` | stop the task |
 | `GET` | `/api/health` | Semaphore connectivity |
@@ -485,12 +502,29 @@ To limit hosts and enable debug verbosity, add `options` to the run body:
 
 `debug_level: 0` means off; 1–6 map to `-v` … `-vvvvvv`. The template must have `allow_override_limit` / `allow_debug` enabled for those options; otherwise the API returns a clear 400 error.
 
+To create a vault credential and attach a vault (or replace the credential of an existing vault ID) on a template:
+
+```bash
+curl -s -X POST http://127.0.0.1:8000/api/vaults \
+  -H "Content-Type: application/json" \
+  -d '{
+    "project_id": 1,
+    "template_id": 4,
+    "vault": {
+      "name": "prod",
+      "new_credential": { "name": "prod-vault", "password": "the-vault-password" }
+    }
+  }'
+```
+
+Use `"name": ""` for the default vault ID. To reuse an existing password key instead of creating one, send `{"name": "prod", "key_id": 12}`. The same `vault` object can be included in a `POST /api/runs` body to create/attach the vault and start the task in one request; omit it to run with the template's existing vaults. Vault secrets are write-only through this UI: the API returns only vault ID, type and credential name metadata.
+
 ## Project layout
 
 ```text
 .
 ├── app/
-│   ├── main.py                  # FastAPI routes, inventory/key orchestration
+│   ├── main.py                  # FastAPI routes, inventory/key/vault orchestration
 │   ├── semaphore_client.py      # Semaphore REST client (login, tasks, output)
 │   ├── requirements.txt
 │   └── static/                  # single-page UI (HTML/CSS/JS)

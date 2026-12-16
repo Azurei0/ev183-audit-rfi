@@ -10,6 +10,8 @@ const els = {
     planServers: document.getElementById("plan-servers"),
     planLogin: document.getElementById("plan-login"),
     planSudo: document.getElementById("plan-sudo"),
+    planVaultRow: document.getElementById("plan-vault-row"),
+    planVault: document.getElementById("plan-vault"),
     planLimitRow: document.getElementById("plan-limit-row"),
     planLimit: document.getElementById("plan-limit"),
     planVerbosityRow: document.getElementById("plan-verbosity-row"),
@@ -17,6 +19,18 @@ const els = {
     planPlaybook: document.getElementById("plan-playbook"),
     runNote: document.getElementById("run-note"),
     customize: document.getElementById("customize"),
+    vaultDetails: document.getElementById("vault-options"),
+    vaultName: document.getElementById("vault-name"),
+    vaultCredentialSelect: document.getElementById("vault-credential-select"),
+    vaultKeyOptions: document.getElementById("vault-key-options"),
+    newVaultKeyBox: document.getElementById("new-vault-key-box"),
+    newVaultName: document.getElementById("new-vault-name"),
+    newVaultPassword: document.getElementById("new-vault-password"),
+    saveVaultBtn: document.getElementById("save-vault-btn"),
+    vaultHint: document.getElementById("vault-hint"),
+    vaultStatus: document.getElementById("vault-status"),
+    templateVaultList: document.getElementById("template-vault-list"),
+    templateVaultEmpty: document.getElementById("template-vault-empty"),
     runOptionsDetails: document.getElementById("run-options"),
     limitInput: document.getElementById("limit-input"),
     limitHint: document.getElementById("limit-hint"),
@@ -135,6 +149,249 @@ function keyById(id) {
 
 function repositoryById(id) {
     return state.repositories.find((repository) => repository.id === id) || null;
+}
+
+function vaultLabel(vault) {
+    if (!vault) return "";
+    const name = vault.name || "default";
+    if (vault.type === "script") {
+        return `${name} (script ${vault.script || "?"})`;
+    }
+    const credential =
+        vault.credential ||
+        (vault.vault_key_id ? `key #${vault.vault_key_id}` : "missing credential");
+    return `${name} (${credential})`;
+}
+
+function vaultSelection() {
+    const value = els.vaultCredentialSelect.value;
+    if (value.startsWith("key:")) {
+        return { mode: "existing", keyId: Number(value.slice(4)) };
+    }
+    if (value === "new") {
+        return { mode: "new", keyId: null };
+    }
+    return { mode: "none", keyId: null };
+}
+
+function vaultDraft() {
+    const selection = vaultSelection();
+    if (selection.mode === "none") return { vault: null };
+    if (selection.mode === "existing") {
+        const key = keyById(selection.keyId);
+        if (!key || key.type !== "login_password") {
+            return {
+                error:
+                    "The selected vault credential is missing or not a password key. Choose another or create a new one.",
+                focus: els.vaultCredentialSelect,
+            };
+        }
+        return {
+            vault: {
+                name: els.vaultName.value.trim(),
+                key_id: key.id,
+                new_credential: null,
+            },
+        };
+    }
+    if (!els.newVaultPassword.value) {
+        return {
+            error:
+                "Enter a password for the new vault credential, or choose an existing one.",
+            focus: els.newVaultPassword,
+        };
+    }
+    return {
+        vault: {
+            name: els.vaultName.value.trim(),
+            key_id: null,
+            new_credential: {
+                name: els.newVaultName.value.trim(),
+                password: els.newVaultPassword.value,
+            },
+        },
+    };
+}
+
+function vaultDraftLabel() {
+    const selection = vaultSelection();
+    if (selection.mode === "none") return "";
+    const vaultId = els.vaultName.value.trim().toLowerCase() || "default";
+    if (selection.mode === "existing") {
+        const key = keyById(selection.keyId);
+        return `${vaultId} (${key ? key.name : "unknown credential"})`;
+    }
+    const name = els.newVaultName.value.trim();
+    return `${vaultId} (${name ? `new credential: ${name}` : "new credential"})`;
+}
+
+function setVaultStatus(message) {
+    els.vaultStatus.textContent = message || "";
+    els.vaultStatus.classList.toggle("hidden", !message);
+}
+
+function renderTemplateVaults() {
+    const template = selectedTemplate();
+    const vaults = template && Array.isArray(template.vaults) ? template.vaults : [];
+    els.templateVaultList.replaceChildren();
+    els.templateVaultEmpty.classList.toggle("hidden", vaults.length > 0);
+    vaults.forEach((vault) => {
+        const row = document.createElement("div");
+        row.className = "info-row";
+        const label = document.createElement("span");
+        label.className = "info-label";
+        label.textContent = vault.name || "default";
+        const value = document.createElement("span");
+        value.textContent =
+            vault.type === "script"
+                ? `client script: ${vault.script || "?"}`
+                : vault.credential ||
+                  (vault.vault_key_id
+                      ? `key #${vault.vault_key_id}`
+                      : "missing credential");
+        row.append(label, value);
+        els.templateVaultList.append(row);
+    });
+}
+
+function renderVaultHint() {
+    const template = selectedTemplate();
+    const selection = vaultSelection();
+    if (!template) {
+        els.vaultHint.textContent = "Choose a task template first.";
+        return;
+    }
+    if ((template.app || "ansible") !== "ansible") {
+        els.vaultHint.textContent = "Ansible Vault is available for Ansible templates only.";
+        return;
+    }
+    if (selection.mode === "none") {
+        const count = Array.isArray(template.vaults) ? template.vaults.length : 0;
+        els.vaultHint.textContent = count
+            ? `Existing template vaults (${count}) stay attached and are used automatically for this run. Choose a credential to add or update one.`
+            : "Choose a vault password credential to create a vault for this run. Leaving this alone adds no vault.";
+    } else if (selection.mode === "existing") {
+        const key = keyById(selection.keyId);
+        els.vaultHint.textContent = key
+            ? `Adds or updates a vault on this template using password key "${key.name}". Use Run now or Save vault to template.`
+            : "The selected vault credential no longer exists. Choose another or create a new one.";
+    } else {
+        els.vaultHint.textContent =
+            "Creates a new login/password key and adds or updates a vault on this template. Use Run now or Save vault to template.";
+    }
+}
+
+function updateVaultUi() {
+    const template = selectedTemplate();
+    const isAnsible = Boolean(template && (template.app || "ansible") === "ansible");
+    const selection = vaultSelection();
+    const isNew = selection.mode === "new";
+    const active = selection.mode !== "none";
+    els.vaultCredentialSelect.disabled = !isAnsible;
+    els.vaultName.disabled = !isAnsible || !active;
+    els.newVaultKeyBox.classList.toggle("hidden", !isNew);
+    if (isNew && !els.newVaultName.value.trim()) {
+        els.newVaultName.value = `ui-vault-${new Date().toISOString().slice(0, 19).replace(/[-:T]/g, "")}`;
+    }
+    els.saveVaultBtn.disabled = !isAnsible || !active;
+    renderVaultHint();
+    renderTemplateVaults();
+    renderRunPlan();
+}
+
+function resetVaultForm() {
+    els.vaultCredentialSelect.value = "none";
+    els.vaultName.value = "";
+    els.newVaultName.value = "";
+    els.newVaultPassword.value = "";
+    setVaultStatus("");
+    updateVaultUi();
+}
+
+function populateVaultKeyOptions() {
+    const previous = els.vaultCredentialSelect.value;
+    els.vaultKeyOptions.replaceChildren();
+    state.keys
+        .filter((key) => key.type === "login_password")
+        .forEach((key) => {
+            els.vaultKeyOptions.append(
+                new Option(`${key.name} (password)`, `key:${key.id}`)
+            );
+        });
+    const options = Array.from(els.vaultCredentialSelect.options).map(
+        (option) => option.value
+    );
+    if (!options.includes(previous)) {
+        els.vaultCredentialSelect.value = "none";
+    }
+}
+
+function registerVaultCredential(created) {
+    if (!created || !created.id) return;
+    if (!state.keys.some((key) => key.id === created.id)) {
+        state.keys.push(created);
+    }
+    populateVaultKeyOptions();
+}
+
+function applyVaultResult(data, template) {
+    if (template && Array.isArray(data.vaults)) {
+        template.vaults = data.vaults;
+    }
+    registerVaultCredential(data.created_vault_credential);
+    renderTemplateMeta();
+    renderTemplateVaults();
+}
+
+async function saveVault() {
+    if (taskRunning) return;
+    const template = selectedTemplate();
+    if (!template) {
+        showError("Choose a task template first.");
+        return;
+    }
+    const draft = vaultDraft();
+    if (draft.error) {
+        els.vaultDetails.open = true;
+        showError(draft.error);
+        if (draft.focus) draft.focus.focus();
+        return;
+    }
+    if (!draft.vault) {
+        els.vaultDetails.open = true;
+        showError("Choose a vault password credential to add a vault.");
+        els.vaultCredentialSelect.focus();
+        return;
+    }
+
+    clearError();
+    setVaultStatus("");
+    els.saveVaultBtn.disabled = true;
+    els.saveVaultBtn.textContent = "Saving...";
+    try {
+        const response = await fetch("/api/vaults", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+                project_id: state.projectId,
+                template_id: template.id,
+                vault: draft.vault,
+            }),
+        });
+        const data = await parseJson(response);
+        if (!response.ok) throw new Error(errorMessage(data, response));
+        applyVaultResult(data, template);
+        resetVaultForm();
+        setVaultStatus(
+            "Vault saved on the template. It will be used automatically when you run."
+        );
+    } catch (error) {
+        els.vaultDetails.open = true;
+        showError(`Could not save the vault.\n\n${error.message}`);
+    } finally {
+        els.saveVaultBtn.textContent = "Save vault to template";
+        updateVaultUi();
+    }
 }
 
 function truncateInventory(text) {
@@ -299,6 +556,12 @@ function renderTemplateMeta() {
         inventory ? `inventory ${inventory.name}` : "no inventory",
         inventory ? "" : "bad"
     );
+    const vaults = Array.isArray(template.vaults) ? template.vaults : [];
+    if (vaults.length) {
+        addChip(
+            `vault ${vaults.map((vault) => vault.name || "default").join(", ")}`
+        );
+    }
     const repository = repositoryById(template.repository_id);
     if (repository) addChip(`repo ${repository.name}`);
     if (template.last_task) {
@@ -321,6 +584,7 @@ function renderSelectedTemplate(forceInventoryFill = false) {
     renderCredentialHint();
     renderRunOptions();
     updateSudoUi();
+    updateVaultUi();
 }
 
 function credentialPlanLabel(key) {
@@ -411,12 +675,14 @@ function renderRunPlan() {
         els.planServers.textContent = "\u2014";
         els.planLogin.textContent = "\u2014";
         els.planSudo.textContent = "\u2014";
+        els.planVault.textContent = "\u2014";
         els.planLimit.textContent = "\u2014";
         els.planVerbosity.textContent = "\u2014";
         els.planPlaybook.textContent = "\u2014";
         els.planServers.classList.remove("warn");
         els.planLogin.classList.remove("warn");
         els.planSudo.classList.remove("warn");
+        els.planVaultRow.classList.add("hidden");
         els.planLimitRow.classList.add("hidden");
         els.planVerbosityRow.classList.add("hidden");
         els.runNote.textContent = "Choose a template to see what will run.";
@@ -495,6 +761,28 @@ function renderRunPlan() {
     els.planSudo.textContent = sudo;
     els.planSudo.classList.toggle("warn", sudoWarning);
 
+    const templateVaults = Array.isArray(template.vaults) ? template.vaults : [];
+    const vaultParts = templateVaults.map(vaultLabel);
+    const pendingVault = vaultDraftLabel();
+    if (pendingVault) {
+        const pendingId = els.vaultName.value.trim().toLowerCase() || "default";
+        const existingIndex = templateVaults.findIndex(
+            (vault) =>
+                String(vault.name || "default").trim().toLowerCase() === pendingId
+        );
+        if (existingIndex >= 0) {
+            vaultParts[existingIndex] = pendingVault;
+        } else {
+            vaultParts.push(pendingVault);
+        }
+    }
+    if (vaultParts.length) {
+        els.planVault.textContent = vaultParts.join(", ");
+        els.planVaultRow.classList.remove("hidden");
+    } else {
+        els.planVaultRow.classList.add("hidden");
+    }
+
     const tplLimit = templateLimitValues(template);
     const userLimit = template.allow_override_limit ? parseLimitInput() : [];
     const effectiveLimit = userLimit.length ? userLimit : tplLimit;
@@ -523,6 +811,7 @@ function renderRunPlan() {
         inventoryMode === "custom" ||
         selection.mode !== "inventory" ||
         sudoSel.mode !== "inventory" ||
+        vaultSelection().mode !== "none" ||
         userLimit.length > 0 ||
         debugLevel > 0;
     if (usingCustomSelections) {
@@ -561,6 +850,11 @@ function failureTips(output) {
     if (/missing sudo password|sudo: a password is required|become password/.test(text)) {
         tips.push(
             "The playbook needs sudo, but no usable sudo password was supplied. Choose a sudo credential that can escalate privileges."
+        );
+    }
+    if (/vault|decrypt/i.test(text)) {
+        tips.push(
+            "The playbook may need an Ansible Vault password. Open \u201cAnsible Vault\u201d, add the matching vault ID and password credential, then run again."
         );
     }
     if (/syntax error|error while loading yaml|failed to parse|could not find or access|is not a valid attribute/.test(text)) {
@@ -729,6 +1023,7 @@ function resetRunView() {
     els.existingInventoryBox.classList.remove("hidden");
     els.templateInventoryBox.classList.remove("hidden");
     if (els.customize) els.customize.open = false;
+    if (els.vaultDetails) els.vaultDetails.open = false;
     if (els.runOptionsDetails) els.runOptionsDetails.open = false;
 
     els.limitInput.value = "";
@@ -747,6 +1042,7 @@ function resetRunView() {
     els.newSudoPassword.value = "";
     updateCredentialUi();
     updateSudoUi();
+    resetVaultForm();
 }
 
 function populateTemplates() {
@@ -804,6 +1100,9 @@ function populateKeys() {
         els.sudoSelect.value = "inventory";
     }
     updateSudoUi();
+
+    populateVaultKeyOptions();
+    updateVaultUi();
 }
 
 function credentialSelection() {
@@ -923,6 +1222,9 @@ function renderRunMeta() {
     addMeta("servers", runInfo.inventoryName || "template's saved servers");
     addMeta("login", runInfo.credential || "saved login");
     addMeta("sudo", runInfo.sudo || "no sudo password");
+    if (Array.isArray(runInfo.vaults) && runInfo.vaults.length) {
+        addMeta("vault", runInfo.vaults.map(vaultLabel).join(", "));
+    }
     const options = runInfo.options || {};
     if (Array.isArray(options.limit) && options.limit.length) {
         addMeta("limit", options.limit.join(","));
@@ -944,6 +1246,9 @@ function outputHeader() {
         `Login: ${runInfo.credential || "saved login"}`,
         `Sudo: ${runInfo.sudo || "no sudo password"}`,
     ];
+    if (Array.isArray(runInfo.vaults) && runInfo.vaults.length) {
+        lines.push(`Vault: ${runInfo.vaults.map(vaultLabel).join(", ")}`);
+    }
     const options = runInfo.options || {};
     if (Array.isArray(options.limit) && options.limit.length) {
         lines.push(`Limit: ${options.limit.join(", ")}`);
@@ -1124,6 +1429,20 @@ async function startRun() {
         return;
     }
 
+    const vaultResult = vaultDraft();
+    if (vaultResult.error) {
+        els.vaultDetails.open = true;
+        showError(vaultResult.error);
+        if (vaultResult.focus) vaultResult.focus.focus();
+        return;
+    }
+    const vault = vaultResult.vault;
+    if (vault && (template.app || "ansible") !== "ansible") {
+        els.vaultDetails.open = true;
+        showError("Ansible Vault can only be used with Ansible templates.");
+        return;
+    }
+
     const needsInventoryOverride =
         inventoryMode === "custom" ||
         (inventoryMode === "existing" && selectedInv && selectedInv.id !== template.inventory_id) ||
@@ -1164,6 +1483,7 @@ async function startRun() {
             key_id: sudoSel.keyId,
             new_key: newSudo,
         },
+        vault,
         options: {
             limit: limitItems,
             debug_level: debugLevel,
@@ -1195,6 +1515,14 @@ async function startRun() {
         const data = await parseJson(response);
         if (!response.ok) throw new Error(errorMessage(data, response));
 
+        if (Array.isArray(data.vaults)) {
+            template.vaults = data.vaults;
+        }
+        registerVaultCredential(data.created_vault_credential);
+        resetVaultForm();
+        renderTemplateMeta();
+        renderTemplateVaults();
+
         activeTaskId = data.task_id;
         runInfo = {
             taskId: data.task_id,
@@ -1210,6 +1538,11 @@ async function startRun() {
                       : "custom server list"),
             credential: data.credential || "saved login",
             sudo: data.sudo || "no sudo password",
+            vaults: Array.isArray(data.vaults)
+                ? data.vaults
+                : Array.isArray(template.vaults)
+                  ? template.vaults
+                  : [],
             options: data.options || {
                 limit: limitItems.length ? limitItems : templateLimitValues(template),
                 debug_level: debugLevel,
@@ -1349,6 +1682,9 @@ els.templateSelect.addEventListener("change", () => {
     // Run options are template-specific: start from clean defaults.
     els.limitInput.value = "";
     els.debugLevelSelect.value = "0";
+    // Vault edits are template-specific: reset the add-vault form, but keep
+    // the template's existing vaults visible.
+    resetVaultForm();
     // Default the existing-inventory picker to the newly selected template's
     // inventory; the user can still pick a different project inventory.
     populateExistingInventories(true);
@@ -1371,6 +1707,17 @@ els.existingInventorySelect.addEventListener("change", () => {
 });
 els.credentialSelect.addEventListener("change", updateCredentialUi);
 els.sudoSelect.addEventListener("change", updateSudoUi);
+els.vaultCredentialSelect.addEventListener("change", updateVaultUi);
+els.vaultName.addEventListener("input", () => {
+    setVaultStatus("");
+    renderRunPlan();
+});
+els.newVaultName.addEventListener("input", () => {
+    setVaultStatus("");
+    renderRunPlan();
+});
+els.newVaultPassword.addEventListener("input", () => setVaultStatus(""));
+els.saveVaultBtn.addEventListener("click", saveVault);
 els.refreshBtn.addEventListener("click", () => loadState(state.projectId));
 els.runBtn.addEventListener("click", startRun);
 els.stopBtn.addEventListener("click", stopRun);

@@ -128,6 +128,12 @@ class SemaphoreClient:
     def post(self, path: str, payload: dict[str, Any] | None = None) -> Any:
         return self.request("POST", path, json=payload or {})
 
+    def put(self, path: str, payload: dict[str, Any]) -> Any:
+        return self.request("PUT", path, json=payload)
+
+    def delete(self, path: str) -> Any:
+        return self.request("DELETE", path)
+
     # --------------------------------------------------------------- project
 
     def list_projects(self) -> list[dict[str, Any]]:
@@ -179,6 +185,18 @@ class SemaphoreClient:
     def list_templates(self, project_id: int) -> list[dict[str, Any]]:
         return self.get(self.project_path(project_id, "/templates")) or []
 
+    def get_template(self, project_id: int, template_id: int) -> dict[str, Any]:
+        return self.get(
+            self.project_path(project_id, f"/templates/{template_id}")
+        )
+
+    def update_template(
+        self, project_id: int, template_id: int, payload: dict[str, Any]
+    ) -> Any:
+        return self.put(
+            self.project_path(project_id, f"/templates/{template_id}"), payload
+        )
+
     def list_inventories(self, project_id: int) -> list[dict[str, Any]]:
         return self.get(self.project_path(project_id, "/inventory")) or []
 
@@ -195,6 +213,9 @@ class SemaphoreClient:
 
     def create_key(self, project_id: int, payload: dict[str, Any]) -> dict[str, Any]:
         return self.post(self.project_path(project_id, "/keys"), payload)
+
+    def delete_key(self, project_id: int, key_id: int) -> Any:
+        return self.delete(self.project_path(project_id, f"/keys/{key_id}"))
 
     def list_repositories(self, project_id: int) -> list[dict[str, Any]]:
         return self.get(self.project_path(project_id, "/repositories")) or []
