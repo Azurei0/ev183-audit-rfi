@@ -22,11 +22,41 @@
             <a id="semaphore-link" class="ghost-btn hidden" href="#" target="_blank" rel="noreferrer">
                 Open Semaphore &#8599;
             </a>
-            <button id="refresh-btn" class="ghost-btn" type="button">Refresh</button>
+            <span id="user-chip" class="user-chip hidden"></span>
+            <button id="refresh-btn" class="ghost-btn hidden" type="button">Refresh</button>
+            <button id="logout-btn" class="ghost-btn hidden" type="button">Sign out</button>
         </div>
     </header>
 
-    <main class="layout">
+    <section id="login-view" class="login-view hidden">
+        <div class="card login-card">
+            <div class="card-head">
+                <div>
+                    <h2>Sign in to Semaphore Runner</h2>
+                    <p class="subtitle">
+                        Use your Semaphore account. Your Semaphore project roles and permissions
+                        apply automatically.
+                    </p>
+                </div>
+            </div>
+            <label class="field">
+                <span class="label">Semaphore username</span>
+                <input id="login-username" type="text" autocomplete="username" spellcheck="false" />
+            </label>
+            <label class="field">
+                <span class="label">Password</span>
+                <input id="login-password" type="password" autocomplete="current-password" />
+            </label>
+            <button id="login-btn" class="primary" type="button">Sign in</button>
+            <div id="login-error" class="alert hidden" role="alert"></div>
+            <p class="hint">
+                Accounts, passwords and project access are managed in Semaphore. Ask a
+                Semaphore administrator if you need project permissions.
+            </p>
+        </div>
+    </section>
+
+    <main class="layout hidden" id="app-layout">
         <section class="card form-card">
             <div class="card-head">
                 <div>

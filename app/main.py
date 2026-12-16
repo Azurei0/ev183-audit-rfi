@@ -3,14 +3,16 @@
 from __future__ import annotations
 
 import os
+import secrets
+import threading
 import time
+from dataclasses import dataclass
 from datetime import datetime
-from functools import lru_cache
 from pathlib import Path
 from typing import Any, Literal
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -21,16 +23,18 @@ ROOT = Path(__file__).resolve().parents[1]
 load_dotenv(ROOT / ".env")
 
 SEMAPHORE_URL = os.getenv("SEMAPHORE_URL", "http://127.0.0.1:13000").rstrip("/")
-SEMAPHORE_USERNAME = os.getenv("SEMAPHORE_USERNAME", "admin")
-SEMAPHORE_PASSWORD = os.getenv("SEMAPHORE_ADMIN_PASSWORD") or os.getenv(
-    "SEMAPHORE_PASSWORD", "semaphore"
-)
-SEMAPHORE_API_TOKEN = os.getenv("SEMAPHORE_API_TOKEN", "").strip()
 SEMAPHORE_PROJECT = os.getenv("SEMAPHORE_PROJECT", "Demo Project")
 SEMAPHORE_VERIFY_SSL = os.getenv("SEMAPHORE_VERIFY_SSL", "1").strip().lower() not in {
     "0",
     "false",
     "no",
+}
+SESSION_COOKIE = "semaphore_runner_session"
+SESSION_TTL_SECONDS = int(os.getenv("UI_SESSION_TTL_SECONDS", str(12 * 3600)))
+SESSION_COOKIE_SECURE = os.getenv("UI_COOKIE_SECURE", "0").strip().lower() in {
+    "1",
+    "true",
+    "yes",
 }
 STATIC_DIR = Path(__file__).parent / "static"
 
@@ -42,16 +46,75 @@ app = FastAPI(
 )
 
 
-@lru_cache(maxsize=1)
-def get_client() -> SemaphoreClient:
-    return SemaphoreClient(
-        base_url=SEMAPHORE_URL,
-        username=SEMAPHORE_USERNAME,
-        password=SEMAPHORE_PASSWORD,
-        api_token=SEMAPHORE_API_TOKEN,
-        project_name=SEMAPHORE_PROJECT,
-        verify_ssl=SEMAPHORE_VERIFY_SSL,
-    )
+@dataclass
+class UserSession:
+    username: str
+    user: dict[str, Any]
+    client: SemaphoreClient
+    expires_at: float
+
+
+_sessions: dict[str, UserSession] = {}
+_sessions_lock = threading.Lock()
+
+
+def _public_user(user: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "id": user.get("id"),
+        "username": user.get("username", ""),
+        "name": user.get("name", ""),
+        "admin": bool(user.get("admin")),
+    }
+
+
+def _close_sessions(sessions: list[UserSession]) -> None:
+    for session in sessions:
+        try:
+            session.client.close()
+        except Exception:
+            pass
+
+
+def _purge_expired_sessions_locked(now: float) -> None:
+    expired = [
+        token
+        for token, session in _sessions.items()
+        if session.expires_at <= now
+    ]
+    sessions = [
+        _sessions.pop(token)
+        for token in expired
+        if token in _sessions
+    ]
+    _close_sessions(sessions)
+
+
+def _get_session(request: Request) -> UserSession | None:
+    token = request.cookies.get(SESSION_COOKIE)
+    if not token:
+        return None
+    now = time.time()
+    with _sessions_lock:
+        session = _sessions.get(token)
+        if session is None:
+            return None
+        if session.expires_at <= now:
+            expired = _sessions.pop(token, None)
+            if expired is not None:
+                _close_sessions([expired])
+            return None
+        session.expires_at = now + SESSION_TTL_SECONDS
+        return session
+
+
+def _require_client(request: Request) -> SemaphoreClient:
+    session = _get_session(request)
+    if session is None:
+        raise HTTPException(
+            status_code=401,
+            detail="Sign in with your Semaphore account to continue.",
+        )
+    return session.client
 
 
 class NewKeyInput(BaseModel):
@@ -108,6 +171,11 @@ class RunInput(BaseModel):
     options: RunOptionsInput = Field(default_factory=RunOptionsInput)
 
 
+class LoginInput(BaseModel):
+    username: str
+    password: str
+
+
 def _limit_list(value: Any) -> list[str]:
     """Normalise Semaphore template task_params.limit to a list of strings."""
 
@@ -124,9 +192,9 @@ def _limit_list(value: Any) -> list[str]:
 async def semaphore_error_handler(_request, exc: SemaphoreError) -> JSONResponse:
     if exc.status_code is None:
         status = 502
-    elif exc.status_code == 404:
-        status = 404
-    elif 400 <= exc.status_code < 500 and exc.status_code not in (401, 403):
+    elif exc.status_code in (401, 403, 404):
+        status = exc.status_code
+    elif 400 <= exc.status_code < 500:
         status = 400
     else:
         status = 502
@@ -135,17 +203,99 @@ async def semaphore_error_handler(_request, exc: SemaphoreError) -> JSONResponse
 
 @app.get("/api/health")
 def health() -> dict[str, Any]:
-    project = get_client().get_project()
+    return {"ok": True, "semaphore_url": SEMAPHORE_URL, "auth_required": True}
+
+
+@app.post("/api/auth/login")
+def auth_login(payload: LoginInput) -> JSONResponse:
+    username = payload.username.strip()
+    if not username or not payload.password:
+        raise HTTPException(
+            status_code=400,
+            detail="Enter your Semaphore username and password.",
+        )
+
+    client = SemaphoreClient(
+        base_url=SEMAPHORE_URL,
+        username=username,
+        password=payload.password,
+        project_name=SEMAPHORE_PROJECT,
+        verify_ssl=SEMAPHORE_VERIFY_SSL,
+    )
+    try:
+        client.login()
+        user_obj = client.request("GET", "/api/user")
+    except SemaphoreError as exc:
+        try:
+            client.close()
+        except Exception:
+            pass
+        if exc.status_code in (401, 403):
+            raise HTTPException(
+                status_code=401,
+                detail="Invalid Semaphore username or password.",
+            ) from exc
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    user = (
+        _public_user(user_obj)
+        if isinstance(user_obj, dict)
+        else {"id": None, "username": username, "name": username, "admin": False}
+    )
+    user["username"] = user.get("username") or username
+    token = secrets.token_urlsafe(32)
+    now = time.time()
+    with _sessions_lock:
+        _purge_expired_sessions_locked(now)
+        _sessions[token] = UserSession(
+            username=username,
+            user=user,
+            client=client,
+            expires_at=now + SESSION_TTL_SECONDS,
+        )
+
+    response = JSONResponse({"ok": True, "user": user})
+    response.set_cookie(
+        SESSION_COOKIE,
+        token,
+        max_age=SESSION_TTL_SECONDS,
+        httponly=True,
+        samesite="lax",
+        secure=SESSION_COOKIE_SECURE,
+        path="/",
+    )
+    return response
+
+
+@app.post("/api/auth/logout")
+def auth_logout(request: Request) -> JSONResponse:
+    token = request.cookies.get(SESSION_COOKIE)
+    session = None
+    if token:
+        with _sessions_lock:
+            session = _sessions.pop(token, None)
+    if session is not None:
+        _close_sessions([session])
+    response = JSONResponse({"ok": True})
+    response.delete_cookie(SESSION_COOKIE, path="/")
+    return response
+
+
+@app.get("/api/auth/session")
+def auth_session(request: Request) -> dict[str, Any]:
+    session = _get_session(request)
+    if session is None:
+        return {"authenticated": False}
     return {
-        "ok": True,
+        "authenticated": True,
+        "user": session.user,
         "semaphore_url": SEMAPHORE_URL,
-        "project": {"id": project["id"], "name": project["name"]},
     }
 
 
 @app.get("/api/state")
-def state(project_id: int | None = None) -> dict[str, Any]:
-    client = get_client()
+def state(request: Request, project_id: int | None = None) -> dict[str, Any]:
+    client = _require_client(request)
     projects = client.list_projects()
     project = client.get_project(project_id)
     pid = project["id"]
@@ -512,8 +662,8 @@ def _build_inventory_payload(
 
 
 @app.post("/api/runs")
-def create_run(request: RunInput) -> dict[str, Any]:
-    client = get_client()
+def create_run(request: RunInput, http_request: Request) -> dict[str, Any]:
+    client = _require_client(http_request)
     project = client.get_project(request.project_id)
     project_id = project["id"]
     template = _find_template(client, project_id, request.template_id)
@@ -741,8 +891,10 @@ def _get_settled_output(
 
 
 @app.get("/api/runs/{task_id}")
-def get_run(task_id: int, project_id: int | None = None) -> dict[str, Any]:
-    client = get_client()
+def get_run(
+    task_id: int, http_request: Request, project_id: int | None = None
+) -> dict[str, Any]:
+    client = _require_client(http_request)
     if project_id is None:
         project_id = client.get_project(None)["id"]
 
@@ -766,8 +918,10 @@ def get_run(task_id: int, project_id: int | None = None) -> dict[str, Any]:
 
 
 @app.post("/api/runs/{task_id}/stop")
-def stop_run(task_id: int, project_id: int | None = None) -> dict[str, Any]:
-    client = get_client()
+def stop_run(
+    task_id: int, http_request: Request, project_id: int | None = None
+) -> dict[str, Any]:
+    client = _require_client(http_request)
     if project_id is None:
         project_id = client.get_project(None)["id"]
     client.stop_task(project_id, task_id)

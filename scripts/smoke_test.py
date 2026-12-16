@@ -35,6 +35,12 @@ TARGET_HOST = os.getenv("DEMO_TARGET_HOST", "ssh-target")
 TARGET_USER = os.getenv("DEMO_TARGET_USER", "ansible")
 TIMEOUT_SECONDS = int(os.getenv("SMOKE_TIMEOUT", "300"))
 MARKER = "This host is managed by Semaphore UI"
+UI_USERNAME = os.getenv("WEBUI_USERNAME") or os.getenv("SEMAPHORE_USERNAME", "admin")
+UI_PASSWORD = (
+    os.getenv("WEBUI_PASSWORD")
+    or os.getenv("SEMAPHORE_ADMIN_PASSWORD")
+    or os.getenv("SEMAPHORE_PASSWORD", "semaphore")
+)
 
 
 def api_error(response: httpx.Response) -> str:
@@ -56,6 +62,17 @@ def main() -> int:
     client = httpx.Client(base_url=WEBUI_URL, timeout=30.0)
 
     try:
+        response = client.post(
+            "/api/auth/login",
+            json={"username": UI_USERNAME, "password": UI_PASSWORD},
+        )
+        if response.status_code != 200:
+            raise RuntimeError(
+                f"Web UI sign-in failed ({response.status_code}): "
+                f"{api_error(response)}. Check WEBUI_USERNAME/WEBUI_PASSWORD or "
+                "SEMAPHORE_USERNAME/SEMAPHORE_ADMIN_PASSWORD."
+            )
+
         response = client.get("/api/state")
         if response.status_code != 200:
             raise RuntimeError(

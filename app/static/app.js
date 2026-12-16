@@ -3,6 +3,14 @@ const els = {
     connectionText: document.getElementById("connection-text"),
     semaphoreLink: document.getElementById("semaphore-link"),
     refreshBtn: document.getElementById("refresh-btn"),
+    userChip: document.getElementById("user-chip"),
+    logoutBtn: document.getElementById("logout-btn"),
+    loginView: document.getElementById("login-view"),
+    loginUsername: document.getElementById("login-username"),
+    loginPassword: document.getElementById("login-password"),
+    loginBtn: document.getElementById("login-btn"),
+    loginError: document.getElementById("login-error"),
+    appLayout: document.getElementById("app-layout"),
     projectBadge: document.getElementById("project-badge"),
     projectSelect: document.getElementById("project-select"),
     templateSelect: document.getElementById("template-select"),
@@ -123,6 +131,131 @@ let pollTimer = null;
 let lastOutput = "";
 let runInfo = null;
 let loadedOnce = false;
+let currentUser = null;
+
+function clearAppState() {
+    state.projects = [];
+    state.project = null;
+    state.projectId = null;
+    state.templates = [];
+    state.inventories = [];
+    state.keys = [];
+    state.repositories = [];
+    state.semaphoreUrl = "";
+    loadedOnce = false;
+}
+
+function showLogin(message = "") {
+    cancelPoll();
+    runToken += 1;
+    activeTaskId = null;
+    taskRunning = false;
+    runInfo = null;
+    currentUser = null;
+    els.appLayout.classList.add("hidden");
+    els.loginView.classList.remove("hidden");
+    els.userChip.classList.add("hidden");
+    els.logoutBtn.classList.add("hidden");
+    els.refreshBtn.classList.add("hidden");
+    els.semaphoreLink.classList.add("hidden");
+    els.connectionDot.className = "dot idle";
+    els.connectionText.textContent = "Not signed in";
+    els.loginError.textContent = message || "";
+    els.loginError.classList.toggle("hidden", !message);
+    els.loginBtn.disabled = false;
+    els.loginUsername.disabled = false;
+    els.loginPassword.disabled = false;
+    els.loginBtn.textContent = "Sign in";
+    els.loginPassword.value = "";
+    els.loginUsername.focus();
+}
+
+function showApp(user) {
+    currentUser = user || currentUser;
+    els.loginView.classList.add("hidden");
+    els.appLayout.classList.remove("hidden");
+    const label = currentUser
+        ? `${currentUser.name || currentUser.username || "User"}${currentUser.admin ? " (admin)" : ""}`
+        : "Signed in";
+    els.userChip.textContent = label;
+    els.userChip.classList.remove("hidden");
+    els.logoutBtn.classList.remove("hidden");
+    els.refreshBtn.classList.remove("hidden");
+}
+
+async function initAuth() {
+    try {
+        const response = await fetch("/api/auth/session", { cache: "no-store" });
+        const data = await parseJson(response);
+        if (response.ok && data.authenticated) {
+            showApp(data.user);
+            resetRunView();
+            const stored = Number(localStorage.getItem(PROJECT_STORAGE_KEY));
+            await loadState(Number.isInteger(stored) && stored > 0 ? stored : null);
+            return;
+        }
+    } catch (error) {
+        showLogin("Could not check the session. Make sure the web UI server is running.");
+        return;
+    }
+    showLogin();
+}
+
+async function doLogin() {
+    const username = els.loginUsername.value.trim();
+    const password = els.loginPassword.value;
+    if (!username || !password) {
+        els.loginError.textContent = "Enter your Semaphore username and password.";
+        els.loginError.classList.remove("hidden");
+        return;
+    }
+    els.loginError.classList.add("hidden");
+    els.loginBtn.disabled = true;
+    els.loginUsername.disabled = true;
+    els.loginPassword.disabled = true;
+    els.loginBtn.textContent = "Signing in...";
+    try {
+        const response = await fetch("/api/auth/login", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ username, password }),
+        });
+        const data = await parseJson(response);
+        if (!response.ok) throw new Error(errorMessage(data, response));
+        clearAppState();
+        showApp(data.user);
+        resetRunView();
+        els.loginPassword.value = "";
+        const stored = Number(localStorage.getItem(PROJECT_STORAGE_KEY));
+        await loadState(Number.isInteger(stored) && stored > 0 ? stored : null);
+    } catch (error) {
+        els.loginError.textContent = error.message || "Sign in failed.";
+        els.loginError.classList.remove("hidden");
+        els.loginPassword.select();
+    } finally {
+        els.loginBtn.disabled = false;
+        els.loginUsername.disabled = false;
+        els.loginPassword.disabled = false;
+        els.loginBtn.textContent = "Sign in";
+    }
+}
+
+async function doLogout() {
+    try {
+        await fetch("/api/auth/logout", { method: "POST" });
+    } catch (error) {
+        // Still clear the local UI state if the request failed.
+    }
+    clearAppState();
+    localStorage.removeItem(PROJECT_STORAGE_KEY);
+    els.loginUsername.value = "";
+    showLogin();
+}
+
+function handleSessionExpired(message = "Your session expired. Sign in again.") {
+    clearAppState();
+    showLogin(message);
+}
 
 function selectedTemplate() {
     const id = Number(els.templateSelect.value);
@@ -1053,6 +1186,10 @@ async function pollRun(token, attempt = 0) {
             { cache: "no-store" }
         );
         const data = await parseJson(response);
+        if (response.status === 401) {
+            handleSessionExpired();
+            return;
+        }
         if (!response.ok) throw new Error(errorMessage(data, response));
         if (token !== runToken) return;
 
@@ -1237,6 +1374,10 @@ async function startRun() {
             body: JSON.stringify(payload),
         });
         const data = await parseJson(response);
+        if (response.status === 401) {
+            handleSessionExpired();
+            return;
+        }
         if (!response.ok) throw new Error(errorMessage(data, response));
 
         activeTaskId = data.task_id;
@@ -1297,6 +1438,10 @@ async function stopRun() {
             { method: "POST" }
         );
         const data = await parseJson(response);
+        if (response.status === 401) {
+            handleSessionExpired();
+            return;
+        }
         if (!response.ok) throw new Error(errorMessage(data, response));
         setStatus("stopping");
     } catch (error) {
@@ -1356,10 +1501,18 @@ async function loadState(projectId = state.projectId, allowFallback = true) {
         }
         renderRunMeta();
     } catch (error) {
+        if (error.status === 401) {
+            handleSessionExpired();
+            return;
+        }
         if (projectId && error.status === 404 && allowFallback) {
             // The remembered project was deleted: fall back to the default.
             localStorage.removeItem(PROJECT_STORAGE_KEY);
             return loadState(null, false);
+        }
+        if (error.status === 403) {
+            showError(`Permission denied.\n\n${error.message}`);
+            return;
         }
 
         setConnection(false, "Semaphore unavailable");
@@ -1415,6 +1568,20 @@ els.existingInventorySelect.addEventListener("change", () => {
 });
 els.credentialSelect.addEventListener("change", updateCredentialUi);
 els.sudoSelect.addEventListener("change", updateSudoUi);
+els.loginBtn.addEventListener("click", doLogin);
+els.loginUsername.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") {
+        event.preventDefault();
+        doLogin();
+    }
+});
+els.loginPassword.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") {
+        event.preventDefault();
+        doLogin();
+    }
+});
+els.logoutBtn.addEventListener("click", doLogout);
 els.refreshBtn.addEventListener("click", () => loadState(state.projectId));
 els.runBtn.addEventListener("click", startRun);
 els.stopBtn.addEventListener("click", stopRun);
@@ -1453,5 +1620,4 @@ document.addEventListener("keydown", (event) => {
     }
 });
 
-const storedProject = Number(localStorage.getItem(PROJECT_STORAGE_KEY));
-loadState(Number.isInteger(storedProject) && storedProject > 0 ? storedProject : null);
+initAuth();

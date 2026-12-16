@@ -4,6 +4,7 @@ A small Python web UI for **Semaphore UI** that shows how to drive Semaphore ove
 
 It covers the full workflow requested:
 
+- **sign in with a Semaphore account** and see/run only what that account's Semaphore project roles allow (no shared admin session),
 - switch between **Semaphore projects** and list their task templates in a **dropdown**,
 - reuse an **existing inventory** from the project (the template's inventory is preselected) or enter a **custom inventory** (INI or YAML),
 - optionally use **custom managed-host credentials** — inherit the inventory key, use no credentials, pick an existing key, create a new SSH key, or create a new login/password credential from the browser,
@@ -41,7 +42,7 @@ It covers the full workflow requested:
                                                    └────────────────────────┘
 ```
 
-The browser never talks to Semaphore directly and never sees the admin password or saved private keys. The FastAPI backend logs in to Semaphore, creates temporary Semaphore resources for a run, starts the task and relays the output.
+The browser never talks to Semaphore directly and never sees saved private keys. Each user signs in to the FastAPI app with their own Semaphore username/password. The app verifies the login with Semaphore, stores that user's Semaphore client/session server-side under an opaque HttpOnly session cookie, and uses that same user's permissions for state reads, resource creation, task starts and output polling. Semaphore project roles enforce what each user can see and do; there is no shared admin session in the web app.
 
 ## Quick start
 
@@ -65,7 +66,7 @@ python3 scripts/setup.py
 ./scripts/run.sh
 ```
 
-Then open **http://127.0.0.1:8000**.
+Then open **http://127.0.0.1:8000** and sign in with a Semaphore account. For the local demo, use `admin` / `semaphore` (the demo admin seeded by Semaphore). Other users should be created in Semaphore and granted project roles there.
 
 `setup.py` performs these steps:
 
@@ -81,7 +82,7 @@ The seed is idempotent: projects, credentials, repositories, inventories and tem
 
 | Service | Address | Login |
 |---|---|---|
-| Python web UI | http://127.0.0.1:8000 | — |
+| Python web UI | http://127.0.0.1:8000 | your Semaphore account (demo: `admin` / `semaphore`) |
 | Semaphore UI | http://127.0.0.1:13000 | `admin` / `semaphore` |
 | Demo SSH target | `localhost:2222` | `ansible` / `semaphore`, or key `.state/demo_key` |
 | Test VM (Ubuntu 24.04) | `localhost:2223` | `ansible` / `semaphore`, or key `.state/demo_key` |
@@ -105,18 +106,25 @@ Set these in `.env` on the machine running the Python UI:
 
 ```dotenv
 SEMAPHORE_URL=https://semaphore.example.com
-SEMAPHORE_USERNAME=admin
-SEMAPHORE_ADMIN_PASSWORD=your-password
 SEMAPHORE_PROJECT=Demo Project
 # Set to 0 only for a self-signed HTTPS certificate
 SEMAPHORE_VERIFY_SSL=1
+# Optional web UI session settings
+UI_SESSION_TTL_SECONDS=43200
+UI_COOKIE_SECURE=0
 ```
 
-Or use an API token instead of password login:
+Users sign in with their own Semaphore accounts; the web UI does not need a
+shared admin password. `SEMAPHORE_USERNAME` and `SEMAPHORE_ADMIN_PASSWORD` in
+`.env` are used only by the demo seeding/helper scripts (and by Semaphore's
+initial admin setup), not by the web UI login.
 
-```dotenv
-SEMAPHORE_API_TOKEN=your-token
-```
+To give someone different access, create a Semaphore user and assign project
+roles in Semaphore (for example **Guest** for read-only project visibility or
+**Task Runner** to run tasks). The web UI enforces no extra role layer: the
+Semaphore API enforces the user's actual permissions, and actions the user is
+not allowed to perform return a clear permission error. Browser sessions are
+held in memory, so restarting the web UI signs everyone out.
 
 Then start the UI normally with `scripts/run.ps1` or `scripts/run.sh`. It can run
 on the Semaphore server or another machine that can reach the API.
@@ -341,7 +349,8 @@ The UI is designed so someone who has never used Ansible can safely run a templa
 
 ## Using the UI
 
-1. **Project** — the dropdown lists every project visible to the Semaphore user (admin sees all). The initial project is `SEMAPHORE_PROJECT` from `.env`; the last selection is remembered in the browser. Switching projects reloads templates, inventories, keys and repositories for that project.
+0. **Sign in / Sign out** — enter your Semaphore username and password. The header shows your name and an `(admin)` marker for Semaphore admins. **Sign out** ends the server-side session and clears the remembered project. Session expiry returns you to the login screen.
+1. **Project** — the dropdown lists projects visible to your Semaphore account, sorted by name. The initial project is `SEMAPHORE_PROJECT` from `.env` when available (or the first accessible project); the last selection is remembered in the browser. Switching projects reloads templates, inventories, keys and repositories for that project within your permissions.
 2. **Task template** — fetch the selected project's templates and choose one. `Demo Project` seeds `Demo: Connectivity check` (Ansible over SSH to `ssh-target`), `Demo: Local check` (runs inside the Semaphore container, no managed-host credentials), and `Test VM: My playbook` (your editable playbook against the Ubuntu test VM). The chips show the playbook, inventory, repository and last run status.
 3. **Check “What will run”** — confirms the server list, login, sudo credential, any limit/verbosity and the playbook. For the demo, the defaults are already correct, so you can press **Run now** immediately.
 4. **Optional overrides** — open **Change servers, login or sudo** only when needed:
@@ -370,7 +379,7 @@ With the web UI running, in another terminal:
 .venv/bin/python scripts/smoke_test.py
 ```
 
-The test creates a **custom inventory** and a **new SSH credential**, starts a real Semaphore task against `ssh-target`, waits for completion, and checks that the playbook output contains the demo marker.
+The test signs in to the web UI with `WEBUI_USERNAME`/`WEBUI_PASSWORD` (falling back to `SEMAPHORE_USERNAME`/`SEMAPHORE_ADMIN_PASSWORD` from `.env`), creates a **custom inventory** and a **new SSH credential**, starts a real Semaphore task against `ssh-target`, waits for completion, and checks that the playbook output contains the demo marker.
 
 ## How the Semaphore API integration works
 
@@ -378,8 +387,9 @@ The app uses these Semaphore v2 endpoints:
 
 | Method | Endpoint | Used for |
 |---|---|---|
-| `POST` | `/api/auth/login` | create a session cookie (or use `SEMAPHORE_API_TOKEN`) |
-| `GET` | `/api/projects` | project dropdown + resolve `SEMAPHORE_PROJECT` |
+| `POST` | `/api/auth/login` | verify the signed-in user's Semaphore credentials and keep that user's Semaphore session |
+| `GET` | `/api/user` | current Semaphore user details (username, name, admin flag) |
+| `GET` | `/api/projects` | project dropdown visible to the signed-in user + resolve `SEMAPHORE_PROJECT` |
 | `GET` | `/api/project/{id}/templates` | template dropdown |
 | `GET` | `/api/project/{id}/inventory` | template/existing inventory and credential info |
 | `POST` | `/api/project/{id}/inventory` | create a custom inventory or an override copy |
@@ -420,20 +430,28 @@ Everything is project-scoped: the UI passes the selected project's id to `/api/s
 
 | Method | Path | Purpose |
 |---|---|---|
+| `POST` | `/api/auth/login` | sign in with Semaphore `username` / `password`; sets an HttpOnly session cookie |
+| `GET` | `/api/auth/session` | check whether the browser session is signed in and return the user |
+| `POST` | `/api/auth/logout` | destroy the server-side session and clear the cookie |
 | `GET` | `/api/state?project_id=2` | projects, selected project, templates, inventories, keys, repositories |
 | `POST` | `/api/runs` | reuse/create inventory and keys as needed, apply limit/debug options, start a task (`project_id` in body) |
 | `GET` | `/api/runs/{task_id}?project_id=2` | status + output |
 | `POST` | `/api/runs/{task_id}/stop?project_id=2` | stop the task |
-| `GET` | `/api/health` | Semaphore connectivity |
+| `GET` | `/api/health` | public web app health / Semaphore URL |
 
-Omit `project_id` to use the initial project from `SEMAPHORE_PROJECT`.
+All endpoints except `/api/health` and `/api/auth/*` require the session cookie and return `401` without it. Omit `project_id` to use the initial project from `SEMAPHORE_PROJECT` (falling back to the first project the signed-in user can access).
 
 Example run with a custom inventory, inheriting the template's credential:
 
 ```bash
-curl -s "http://127.0.0.1:8000/api/state?project_id=1"
+# Sign in and keep the HttpOnly session cookie in cookies.txt
+curl -s -c cookies.txt -X POST http://127.0.0.1:8000/api/auth/login \
+  -H "Content-Type: application/json" \
+  -d '{"username": "admin", "password": "semaphore"}'
 
-curl -s -X POST http://127.0.0.1:8000/api/runs \
+curl -s -b cookies.txt "http://127.0.0.1:8000/api/state?project_id=1"
+
+curl -s -b cookies.txt -X POST http://127.0.0.1:8000/api/runs \
   -H "Content-Type: application/json" \
   -d '{
     "project_id": 1,
@@ -477,7 +495,7 @@ To create a new password credential for the managed-host login:
 To reuse an existing inventory and attach a new sudo password:
 
 ```bash
-curl -s -X POST http://127.0.0.1:8000/api/runs \
+curl -s -b cookies.txt -X POST http://127.0.0.1:8000/api/runs \
   -H "Content-Type: application/json" \
   -d '{
     "project_id": 1,
@@ -566,7 +584,7 @@ CONTAINER_RUNTIME=podman python3 scripts/setup.py
 ## Troubleshooting
 
 - **`Semaphore unavailable` in the UI** — check `docker compose ps`; wait for the health check; open http://127.0.0.1:13000. The app reads `.env`, so restart `run.ps1` after changing it.
-- **Login fails** — the admin password from `.env` is applied when the Semaphore database is first created. If you changed it later, either use the old password in the UI or reset with `--reset`.
+- **Login fails** — the web UI login uses your Semaphore username/password. The admin password from `.env` is applied by Semaphore only when its database is first created; if you changed it later, use the current Semaphore password or reset the demo with `--reset`. If a user cannot see a project, grant the appropriate project role in Semaphore.
 - **No templates in the dropdown** — run `python scripts/bootstrap_semaphore.py` (with `.venv` Python) or re-run setup. Also check that the selected project has templates; empty projects legitimately show none.
 - **Port already in use** — change `SEMAPHORE_PORT` (and `SEMAPHORE_URL`), `SSH_TARGET_PORT`, or `APP_PORT` in `.env`. The run scripts read `APP_HOST` / `APP_PORT` from `.env`.
 - **Task fails with an SSH error** — read the red result banner first; it suggests whether the login or the server address is likely wrong. Then verify `docker compose ps` shows `ssh-target` as running and test the SSH command above.
@@ -583,5 +601,6 @@ This is a demo, not a production deployment:
 - The test VM runs as a privileged container so systemd can manage services. Treat it as disposable demo infrastructure.
 - The Semaphore admin password and the demo SSH key are demo values; rotate them for anything real.
 - Private keys and sudo passwords pasted into the UI are sent to the local FastAPI backend and then to Semaphore, where they are stored as access keys encrypted with `SEMAPHORE_ACCESS_KEY_ENCRYPTION`. Use HTTPS if you move the app off localhost.
-- The FastAPI app keeps an admin session in memory. Put it behind authentication/reverse proxy before exposing it.
+- The FastAPI app keeps per-user Semaphore sessions in memory and issues an opaque HttpOnly session cookie. There is no shared admin session, but server restarts sign users out. Set `UI_COOKIE_SECURE=1` when serving over HTTPS and put the app behind TLS if exposing it beyond localhost. Session lifetime defaults to 12 hours (`UI_SESSION_TTL_SECONDS`).
+- Semaphore enforces project roles for the signed-in user. A read-only **Guest** cannot start tasks, and a **Task Runner** cannot create inventories/keys or manage project resources; the UI shows the resulting permission error.
 - Custom inventories created by UI runs are kept in their project so task history remains reproducible. Delete old `UI:` inventories from Semaphore if they accumulate.

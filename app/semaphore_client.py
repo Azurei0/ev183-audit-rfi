@@ -70,8 +70,8 @@ class SemaphoreClient:
 
             if response.status_code not in (200, 204):
                 raise SemaphoreError(
-                    "Semaphore login failed. Check SEMAPHORE_USERNAME and "
-                    f"SEMAPHORE_ADMIN_PASSWORD (HTTP {response.status_code}).",
+                    "Semaphore login failed. Check the username and password "
+                    f"(HTTP {response.status_code}).",
                     response.status_code,
                 )
             self._logged_in = True
@@ -161,8 +161,9 @@ class SemaphoreClient:
         if project is None:
             if not projects:
                 raise SemaphoreError(
-                    "No Semaphore projects were found. "
-                    "Run scripts/bootstrap_semaphore.py to create the demo content."
+                    "No accessible Semaphore projects were found for this user. "
+                    "Ask a Semaphore administrator to grant project access, or "
+                    "run scripts/bootstrap_semaphore.py to create the demo content."
                 )
             # The configured default project was deleted or renamed. The UI has
             # a project picker, so start on the first project instead of failing.
