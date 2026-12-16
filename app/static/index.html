@@ -264,12 +264,14 @@
                 <div class="disclosure-body">
                     <p class="hint intro-hint">
                         Ansible Vault decrypts encrypted variables or files in a playbook.
-                        Vaults are saved on the selected template, so this run and later runs
-                        use them automatically.
+                        Choose which saved vaults this task should use, or create a new vault.
+                        Semaphore has no task-level vault field, so Run now syncs the selected
+                        vaults onto this template before starting the task; future runs of the
+                        template see the same vault set.
                     </p>
 
                     <fieldset class="group">
-                        <legend>Vaults on this template</legend>
+                        <legend>Vaults for this task</legend>
                         <div class="info-box" id="template-vaults-box">
                             <div id="template-vault-list"></div>
                             <p id="template-vault-empty" class="hint">
@@ -279,7 +281,7 @@
                     </fieldset>
 
                     <fieldset class="group">
-                        <legend>Create or attach a vault</legend>
+                        <legend>Create a vault</legend>
                         <div class="two-col">
                             <label class="field">
                                 <span class="label">Vault ID <span class="muted">default if blank</span></span>
@@ -315,12 +317,12 @@
 
                         <div class="inline-actions">
                             <button id="save-vault-btn" class="ghost-btn" type="button" disabled>
-                                Save vault to template
+                                Create vault in Semaphore
                             </button>
                         </div>
                         <p id="vault-hint" class="hint">
-                            Choose a credential to add a vault, or leave as
-                            &ldquo;Do not add a vault&rdquo; to keep the template&rsquo;s existing vaults.
+                            Choose a credential to create a vault, or leave as
+                            &ldquo;Do not add a vault&rdquo; to use only the saved template vaults.
                         </p>
                         <p id="vault-status" class="hint vault-status hidden" role="status"></p>
                     </fieldset>

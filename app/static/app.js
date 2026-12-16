@@ -133,6 +133,8 @@ let pollTimer = null;
 let lastOutput = "";
 let runInfo = null;
 let loadedOnce = false;
+let selectedVaultTemplateId = null;
+let selectedVaultNames = new Set();
 
 function selectedTemplate() {
     const id = Number(els.templateSelect.value);
@@ -161,6 +163,38 @@ function vaultLabel(vault) {
         vault.credential ||
         (vault.vault_key_id ? `key #${vault.vault_key_id}` : "missing credential");
     return `${name} (${credential})`;
+}
+
+function vaultIdLabel(value) {
+    const cleaned = String(value || "").trim().toLowerCase();
+    return cleaned && cleaned !== "default" ? cleaned : "default";
+}
+
+function ensureVaultSelection(template) {
+    const labels = new Set(
+        (template && Array.isArray(template.vaults) ? template.vaults : []).map(
+            (vault) => vaultIdLabel(vault.name || "default")
+        )
+    );
+    if (!template) {
+        selectedVaultTemplateId = null;
+        selectedVaultNames = new Set();
+        return selectedVaultNames;
+    }
+    if (selectedVaultTemplateId !== template.id) {
+        selectedVaultTemplateId = template.id;
+        selectedVaultNames = new Set(labels);
+    } else {
+        for (const label of Array.from(selectedVaultNames)) {
+            if (!labels.has(label)) selectedVaultNames.delete(label);
+        }
+    }
+    return selectedVaultNames;
+}
+
+function resetVaultSelection() {
+    selectedVaultTemplateId = null;
+    selectedVaultNames = new Set();
 }
 
 function vaultSelection() {
@@ -233,14 +267,34 @@ function setVaultStatus(message) {
 function renderTemplateVaults() {
     const template = selectedTemplate();
     const vaults = template && Array.isArray(template.vaults) ? template.vaults : [];
+    const selection = ensureVaultSelection(template);
+    const isAnsible = Boolean(template && (template.app || "ansible") === "ansible");
     els.templateVaultList.replaceChildren();
     els.templateVaultEmpty.classList.toggle("hidden", vaults.length > 0);
     vaults.forEach((vault) => {
+        const labelName = vaultIdLabel(vault.name || "default");
         const row = document.createElement("div");
         row.className = "info-row";
-        const label = document.createElement("span");
-        label.className = "info-label";
-        label.textContent = vault.name || "default";
+        const label = document.createElement("label");
+        label.className = "vault-check";
+        const checkbox = document.createElement("input");
+        checkbox.type = "checkbox";
+        checkbox.checked = selection.has(labelName);
+        checkbox.disabled = !isAnsible || taskRunning;
+        checkbox.dataset.vaultName = labelName;
+        checkbox.addEventListener("change", () => {
+            if (checkbox.checked) {
+                selection.add(labelName);
+            } else {
+                selection.delete(labelName);
+            }
+            setVaultStatus("");
+            renderVaultHint();
+            renderRunPlan();
+        });
+        const name = document.createElement("span");
+        name.textContent = labelName;
+        label.append(checkbox, name);
         const value = document.createElement("span");
         value.textContent =
             vault.type === "script"
@@ -265,19 +319,34 @@ function renderVaultHint() {
         els.vaultHint.textContent = "Ansible Vault is available for Ansible templates only.";
         return;
     }
+    const templateVaults = Array.isArray(template.vaults) ? template.vaults : [];
+    const selectedLabels = ensureVaultSelection(template);
+    const selectedCount = templateVaults.filter((vault) =>
+        selectedLabels.has(vaultIdLabel(vault.name || "default"))
+    ).length;
     if (selection.mode === "none") {
-        const count = Array.isArray(template.vaults) ? template.vaults.length : 0;
-        els.vaultHint.textContent = count
-            ? `Existing template vaults (${count}) stay attached and are used automatically for this run. Choose a credential to add or update one.`
-            : "Choose a vault password credential to create a vault for this run. Leaving this alone adds no vault.";
+        if (!templateVaults.length) {
+            els.vaultHint.textContent =
+                "No vaults yet. Choose a vault password credential to create one; it will be selected for this task.";
+        } else if (selectedCount === templateVaults.length) {
+            els.vaultHint.textContent =
+                `All ${templateVaults.length} template vault(s) are selected for this task. ` +
+                "Untick any you do not want, or create another vault below.";
+        } else {
+            els.vaultHint.textContent =
+                `${selectedCount} of ${templateVaults.length} template vault(s) selected. ` +
+                "Run now updates this template to use only the selected vaults before starting the task.";
+        }
     } else if (selection.mode === "existing") {
         const key = keyById(selection.keyId);
         els.vaultHint.textContent = key
-            ? `Adds or updates a vault on this template using password key "${key.name}". Use Run now or Save vault to template.`
+            ? `Adds or updates vault "${vaultIdLabel(els.vaultName.value)}" using password key "${key.name}". ` +
+              "It is included in this task's vault selection; use Run now or Create vault in Semaphore."
             : "The selected vault credential no longer exists. Choose another or create a new one.";
     } else {
         els.vaultHint.textContent =
-            "Creates a new login/password key and adds or updates a vault on this template. Use Run now or Save vault to template.";
+            "Creates a new login/password key and adds or updates the vault. " +
+            "It is included in this task's vault selection; use Run now or Create vault in Semaphore.";
     }
 }
 
@@ -334,9 +403,22 @@ function registerVaultCredential(created) {
     populateVaultKeyOptions();
 }
 
-function applyVaultResult(data, template) {
+function applyVaultResult(data, template, attachLabel = null) {
+    const selection = ensureVaultSelection(template);
     if (template && Array.isArray(data.vaults)) {
         template.vaults = data.vaults;
+    }
+    const labels = new Set(
+        (template && Array.isArray(template.vaults) ? template.vaults : []).map(
+            (vault) => vaultIdLabel(vault.name || "default")
+        )
+    );
+    for (const label of Array.from(selection)) {
+        if (!labels.has(label)) selection.delete(label);
+    }
+    if (attachLabel != null) {
+        const label = vaultIdLabel(attachLabel);
+        if (labels.has(label)) selection.add(label);
     }
     registerVaultCredential(data.created_vault_credential);
     renderTemplateMeta();
@@ -359,7 +441,7 @@ async function saveVault() {
     }
     if (!draft.vault) {
         els.vaultDetails.open = true;
-        showError("Choose a vault password credential to add a vault.");
+        showError("Choose a vault password credential to create a vault.");
         els.vaultCredentialSelect.focus();
         return;
     }
@@ -367,7 +449,7 @@ async function saveVault() {
     clearError();
     setVaultStatus("");
     els.saveVaultBtn.disabled = true;
-    els.saveVaultBtn.textContent = "Saving...";
+    els.saveVaultBtn.textContent = "Creating...";
     try {
         const response = await fetch("/api/vaults", {
             method: "POST",
@@ -380,16 +462,16 @@ async function saveVault() {
         });
         const data = await parseJson(response);
         if (!response.ok) throw new Error(errorMessage(data, response));
-        applyVaultResult(data, template);
+        applyVaultResult(data, template, draft.vault.name);
         resetVaultForm();
         setVaultStatus(
-            "Vault saved on the template. It will be used automatically when you run."
+            "Vault created in Semaphore and selected for this task. It is saved on the template for future runs too."
         );
     } catch (error) {
         els.vaultDetails.open = true;
-        showError(`Could not save the vault.\n\n${error.message}`);
+        showError(`Could not create the vault.\n\n${error.message}`);
     } finally {
-        els.saveVaultBtn.textContent = "Save vault to template";
+        els.saveVaultBtn.textContent = "Create vault in Semaphore";
         updateVaultUi();
     }
 }
@@ -762,13 +844,16 @@ function renderRunPlan() {
     els.planSudo.classList.toggle("warn", sudoWarning);
 
     const templateVaults = Array.isArray(template.vaults) ? template.vaults : [];
-    const vaultParts = templateVaults.map(vaultLabel);
+    const selectedVaultLabels = ensureVaultSelection(template);
+    const selectedTemplateVaults = templateVaults.filter((vault) =>
+        selectedVaultLabels.has(vaultIdLabel(vault.name || "default"))
+    );
+    const vaultParts = selectedTemplateVaults.map(vaultLabel);
     const pendingVault = vaultDraftLabel();
     if (pendingVault) {
-        const pendingId = els.vaultName.value.trim().toLowerCase() || "default";
-        const existingIndex = templateVaults.findIndex(
-            (vault) =>
-                String(vault.name || "default").trim().toLowerCase() === pendingId
+        const pendingId = vaultIdLabel(els.vaultName.value);
+        const existingIndex = selectedTemplateVaults.findIndex(
+            (vault) => vaultIdLabel(vault.name || "default") === pendingId
         );
         if (existingIndex >= 0) {
             vaultParts[existingIndex] = pendingVault;
@@ -812,6 +897,7 @@ function renderRunPlan() {
         selection.mode !== "inventory" ||
         sudoSel.mode !== "inventory" ||
         vaultSelection().mode !== "none" ||
+        selectedTemplateVaults.length !== templateVaults.length ||
         userLimit.length > 0 ||
         debugLevel > 0;
     if (usingCustomSelections) {
@@ -1042,6 +1128,7 @@ function resetRunView() {
     els.newSudoPassword.value = "";
     updateCredentialUi();
     updateSudoUi();
+    resetVaultSelection();
     resetVaultForm();
 }
 
@@ -1442,6 +1529,11 @@ async function startRun() {
         showError("Ansible Vault can only be used with Ansible templates.");
         return;
     }
+    const templateVaults = Array.isArray(template.vaults) ? template.vaults : [];
+    const selectedVaultLabels = ensureVaultSelection(template);
+    const selectedTemplateVaultNames = templateVaults
+        .map((item) => vaultIdLabel(item.name || "default"))
+        .filter((label) => selectedVaultLabels.has(label));
 
     const needsInventoryOverride =
         inventoryMode === "custom" ||
@@ -1484,6 +1576,7 @@ async function startRun() {
             new_key: newSudo,
         },
         vault,
+        selected_vaults: selectedTemplateVaultNames,
         options: {
             limit: limitItems,
             debug_level: debugLevel,
@@ -1518,6 +1611,12 @@ async function startRun() {
         if (Array.isArray(data.vaults)) {
             template.vaults = data.vaults;
         }
+        selectedVaultTemplateId = template.id;
+        selectedVaultNames = new Set(
+            (template.vaults || []).map((vaultItem) =>
+                vaultIdLabel(vaultItem.name || "default")
+            )
+        );
         registerVaultCredential(data.created_vault_credential);
         resetVaultForm();
         renderTemplateMeta();
@@ -1682,8 +1781,9 @@ els.templateSelect.addEventListener("change", () => {
     // Run options are template-specific: start from clean defaults.
     els.limitInput.value = "";
     els.debugLevelSelect.value = "0";
-    // Vault edits are template-specific: reset the add-vault form, but keep
-    // the template's existing vaults visible.
+    // Vault edits are template-specific: reset the add-vault form and start
+    // with all of the newly selected template's vaults ticked for the task.
+    resetVaultSelection();
     resetVaultForm();
     // Default the existing-inventory picker to the newly selected template's
     // inventory; the user can still pick a different project inventory.

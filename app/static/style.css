@@ -391,6 +391,26 @@ select optgroup {
     color: var(--ok);
 }
 
+.vault-check {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
+    color: #cfdcee;
+    cursor: pointer;
+}
+
+.vault-check input {
+    accent-color: var(--accent-strong);
+    width: 14px;
+    height: 14px;
+    flex: none;
+}
+
+.vault-check span {
+    overflow-wrap: anywhere;
+}
+
 .info-label {
     color: var(--faint);
     text-transform: uppercase;

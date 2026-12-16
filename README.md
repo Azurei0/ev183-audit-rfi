@@ -377,10 +377,10 @@ The UI is designed so someone who has never used Ansible can safely run a templa
    - *Login*: keep the saved inventory login (recommended), choose another existing key, use no login, or paste a new SSH private key. The backend creates the key in Semaphore and attaches it to the run's inventory.
    - *Sudo credential*: keep the inventory's sudo credential (recommended), use no sudo password (for passwordless sudo), choose an existing password key, or add a new sudo password (name, sudo user such as `root`, password). This maps to Semaphore's inventory `become_key_id`.
 5. **Ansible Vault (optional)** — open **Ansible Vault** when a playbook uses encrypted variables or files:
-   - *Vaults on this template* lists the vaults already saved on the selected template. They are used automatically for every run; no step is needed to “turn them on”. The seeded **Test VM: My playbook** template already has the demo `demo` vault attached; select it to see how it looks.
-   - To **create a vault**, choose **Create a new vault credential…**, enter a credential name and vault password, optionally enter a vault ID (leave blank for the default vault ID), then press **Save vault to template** or simply **Run now**. The backend creates a Semaphore `login_password` key and attaches it as a template vault.
+   - *Vaults for this task* lists the vaults saved on the selected template. Every vault is ticked by default; untick any you do not want this task to use. Semaphore has no task-level vault field, so **Run now** syncs the ticked vaults (plus any vault being created in the form) onto the template with a full template `PUT` before starting the task. Future runs of that template see the same vault set. The seeded **Test VM: My playbook** template already has the demo `demo` vault attached; select it to see how it looks.
+   - To **create a vault**, choose **Create a new vault credential…**, enter a credential name and vault password, optionally enter a vault ID (leave blank for the default vault ID), then press **Create vault in Semaphore** or simply **Run now**. The backend creates a Semaphore `login_password` key and attaches the vault to the template; a newly created vault is automatically ticked for the task.
    - You can also reuse an existing password key, or choose a vault ID that already exists on the template to replace its credential. Vaults are saved on the selected template and apply to future runs too; the password is submitted to Semaphore and never returned to the browser.
-   - The vault is sent to Ansible as `--vault-id=<id>@prompt` and works with the selected existing inventory, a custom inventory, login/sudo overrides, limits and debug verbosity.
+   - The vaults are sent to Ansible as `--vault-id=<id>@prompt` and work with the selected existing inventory, a custom inventory, login/sudo overrides, limits and debug verbosity.
 6. **Run options (optional)** — open **Run options** to control Ansible execution:
    - *Host limit*: hosts, groups or patterns separated by commas (passed as `--limit`). Enabled only when the template has **Allow override limit**; leave blank to use the template's default limit or all inventory hosts.
    - *Debug verbosity*: **Off** or levels 1–6, mapping to `-v`, `-vv`, … `-vvvvvv`. Level 4 is Semaphore's default when debug is enabled. Enabled only when the template has **Allow debug**.
@@ -447,6 +447,7 @@ The app uses these Semaphore v2 endpoints:
    - Each vault entry has a vault ID (`name: null` means `default`), `type: "password"`, and a `vault_key_id` pointing to a project `login_password` key. Semaphore adds `--vault-id=<id>@prompt` for each vault and answers the prompt through its task input handling, so the password is not written to a file and is never returned by the API.
    - Because vaults belong to a template, the backend reads the full template with `GET /api/project/{id}/templates/{template_id}`, updates its `vaults` array, and writes it back with `PUT` while preserving every other template field. Existing vault IDs are updated in place; new IDs are appended. Vaults stay attached to the template for future runs.
    - `POST /api/vaults` creates an optional new vault credential (`new_credential`) and attaches/replaces the vault. `POST /api/runs` accepts the same optional `vault` object and applies it before starting the task; when omitted, any vaults already on the template are used automatically.
+   - `POST /api/runs` also accepts `selected_vaults`, an optional array of vault IDs (`"default"` for the default vault) to activate for the task. When supplied, the backend filters the template's vaults to that selection (preserving order) plus any new/updated `vault` from the same request, writes the template first, then starts the task. Unknown vault IDs return a clear `400`. Omitting `selected_vaults` keeps all template vaults. Because Semaphore has no per-task vault field, the selection is stored on the template and affects subsequent runs too.
    - Vault credentials must be `login_password` keys; the backend rejects SSH or other key types with a clear 400 error. Template `vaults` are loaded for each template in `/api/state` because Semaphore's template collection endpoint does not include them.
    - Ansible Vault is available for Ansible templates only. Script-based vaults created in Semaphore itself are shown and used automatically.
 
@@ -543,7 +544,17 @@ curl -s -X POST http://127.0.0.1:8000/api/vaults \
   }'
 ```
 
-Use `"name": ""` for the default vault ID. To reuse an existing password key instead of creating one, send `{"name": "prod", "key_id": 12}`. The same `vault` object can be included in a `POST /api/runs` body to create/attach the vault and start the task in one request; omit it to run with the template's existing vaults. Vault secrets are write-only through this UI: the API returns only vault ID, type and credential name metadata.
+Use `"name": ""` for the default vault ID. To reuse an existing password key instead of creating one, send `{"name": "prod", "key_id": 12}`. The same `vault` object can be included in a `POST /api/runs` body to create/attach the vault and start the task in one request; omit it to run with the template's existing vaults. Add `selected_vaults` to a run to choose which existing template vaults the task should use, for example:
+
+```json
+{
+  "project_id": 1,
+  "template_id": 4,
+  "selected_vaults": ["default", "prod"]
+}
+```
+
+This updates the template's vault set before starting the task (Semaphore has no task-level vault field). Vault secrets are write-only through this UI: the API returns only vault ID, type and credential name metadata.
 
 ## Project layout
 

@@ -116,6 +116,7 @@ class RunInput(BaseModel):
     credentials: CredentialsInput = Field(default_factory=CredentialsInput)
     sudo: SudoInput = Field(default_factory=SudoInput)
     vault: VaultInput | None = None
+    selected_vaults: list[str] | None = None
     options: RunOptionsInput = Field(default_factory=RunOptionsInput)
 
 
@@ -534,14 +535,41 @@ def _create_vault_credential(
     )
 
 
-def _apply_vault_to_template(
+def _vault_label(vault: dict[str, Any]) -> str:
+    return str(vault.get("name") or "default").strip().lower() or "default"
+
+
+def _validate_selected_vaults(
+    template: dict[str, Any],
+    selected_vaults: list[str] | None,
+    vault: VaultInput | None,
+) -> None:
+    if selected_vaults is None:
+        return
+    available = {_vault_label(item) for item in (template.get("vaults") or [])}
+    new_label = None
+    if vault is not None:
+        _, new_label = _normalise_vault_name(vault.name)
+    for raw in selected_vaults:
+        label = str(raw or "default").strip().lower() or "default"
+        if label not in available and label != new_label:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"Vault '{label}' is not attached to this template. "
+                    "Refresh the page and choose an available vault."
+                ),
+            )
+
+
+def _resolve_vault_key(
     client: SemaphoreClient,
     project_id: int,
     template: dict[str, Any],
     vault: VaultInput,
     keys: dict[int, dict[str, Any]],
-) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
-    """Create a vault credential if needed and attach/update the template vault."""
+) -> tuple[int, dict[str, Any] | None]:
+    """Validate the vault input and create/reuse its password credential."""
 
     _validate_vault_input(template, vault, keys)
     created_credential: dict[str, Any] | None = None
@@ -560,7 +588,42 @@ def _apply_vault_to_template(
             status_code=400,
             detail="Choose an existing vault password credential or create a new one.",
         )
+    return key_id, created_credential
 
+
+def _save_template_vaults(
+    client: SemaphoreClient,
+    project_id: int,
+    template: dict[str, Any],
+    updated_vaults: list[dict[str, Any]],
+    created_credential: dict[str, Any] | None,
+) -> None:
+    payload = dict(template)
+    payload["vaults"] = updated_vaults
+    try:
+        client.update_template(project_id, template["id"], payload)
+    except Exception:
+        if created_credential is not None:
+            try:
+                client.delete_key(project_id, created_credential["id"])
+            except Exception:
+                pass
+        raise
+    template["vaults"] = updated_vaults
+
+
+def _apply_vault_to_template(
+    client: SemaphoreClient,
+    project_id: int,
+    template: dict[str, Any],
+    vault: VaultInput,
+    keys: dict[int, dict[str, Any]],
+) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
+    """Create a vault credential if needed and attach/update the template vault."""
+
+    key_id, created_credential = _resolve_vault_key(
+        client, project_id, template, vault, keys
+    )
     stored_name, label = _normalise_vault_name(vault.name)
     updated_vaults = [dict(item) for item in (template.get("vaults") or [])]
     new_entry: dict[str, Any] = {
@@ -573,7 +636,7 @@ def _apply_vault_to_template(
         (
             index
             for index, item in enumerate(updated_vaults)
-            if str(item.get("name") or "default").strip().lower() == label
+            if _vault_label(item) == label
         ),
         None,
     )
@@ -585,19 +648,106 @@ def _apply_vault_to_template(
     else:
         updated_vaults.append(new_entry)
 
-    payload = dict(template)
-    payload["vaults"] = updated_vaults
-    try:
-        client.update_template(project_id, template["id"], payload)
-    except Exception:
-        if created_credential is not None:
-            try:
-                client.delete_key(project_id, created_credential["id"])
-            except Exception:
-                pass
-        raise
+    _save_template_vaults(
+        client, project_id, template, updated_vaults, created_credential
+    )
+    return _public_vaults(updated_vaults, keys), created_credential
 
-    template["vaults"] = updated_vaults
+
+def _apply_run_vaults(
+    client: SemaphoreClient,
+    project_id: int,
+    template: dict[str, Any],
+    request: RunInput,
+    keys: dict[int, dict[str, Any]],
+) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
+    """Apply the task-level vault selection and optional new vault to the template."""
+
+    original_vaults = [dict(item) for item in (template.get("vaults") or [])]
+    available: dict[str, dict[str, Any]] = {}
+    for item in original_vaults:
+        available[_vault_label(item)] = item
+
+    new_label: str | None = None
+    if request.vault is not None:
+        _, new_label = _normalise_vault_name(request.vault.name)
+
+    selected_labels: set[str] | None = None
+    if request.selected_vaults is not None:
+        selected_labels = set()
+        for raw in request.selected_vaults:
+            label = str(raw or "default").strip().lower() or "default"
+            if label not in available and label != new_label:
+                raise HTTPException(
+                    status_code=400,
+                    detail=(
+                        f"Vault '{label}' is not attached to this template. "
+                        "Refresh the page and choose an available vault."
+                    ),
+                )
+            selected_labels.add(label)
+
+    base_vaults = original_vaults
+    if selected_labels is not None:
+        base_vaults = [
+            dict(item)
+            for item in original_vaults
+            if _vault_label(item) in selected_labels
+        ]
+
+    key_id: int | None = None
+    created_credential: dict[str, Any] | None = None
+    if request.vault is not None:
+        key_id, created_credential = _resolve_vault_key(
+            client, project_id, template, request.vault, keys
+        )
+
+    updated_vaults = [dict(item) for item in base_vaults]
+    if request.vault is not None:
+        assert key_id is not None
+        stored_name, label = _normalise_vault_name(request.vault.name)
+        new_entry: dict[str, Any] = {
+            "name": stored_name,
+            "type": "password",
+            "vault_key_id": key_id,
+            "script": None,
+        }
+        existing_index = next(
+            (
+                index
+                for index, item in enumerate(updated_vaults)
+                if _vault_label(item) == label
+            ),
+            None,
+        )
+        if existing_index is not None:
+            existing = updated_vaults[existing_index]
+            if existing.get("id") is not None:
+                new_entry["id"] = existing["id"]
+            updated_vaults[existing_index] = new_entry
+        else:
+            original = available.get(label)
+            if original is not None and original.get("id") is not None:
+                new_entry["id"] = original["id"]
+            updated_vaults.append(new_entry)
+
+    original_labels = [_vault_label(item) for item in original_vaults]
+    final_labels = [_vault_label(item) for item in updated_vaults]
+    changed = final_labels != original_labels or request.vault is not None
+    if changed:
+        payload = dict(template)
+        payload["vaults"] = updated_vaults
+        try:
+            client.update_template(project_id, template["id"], payload)
+        except Exception:
+            if created_credential is not None:
+                try:
+                    client.delete_key(project_id, created_credential["id"])
+                except Exception:
+                    pass
+            raise
+        template["vaults"] = updated_vaults
+
     return _public_vaults(updated_vaults, keys), created_credential
 
 
@@ -755,6 +905,7 @@ def create_run(request: RunInput) -> dict[str, Any]:
 
     keys = {key["id"]: key for key in client.list_keys(project_id)}
     _validate_vault_input(template, request.vault, keys)
+    _validate_selected_vaults(template, request.selected_vaults, request.vault)
 
     inherited_key_id = base_inventory.get("ssh_key_id") if base_inventory else None
     key_id, key_label = _resolve_credential(
@@ -826,13 +977,9 @@ def create_run(request: RunInput) -> dict[str, Any]:
         run_params["debug"] = True
         run_params["debug_level"] = debug_level
 
-    created_vault_credential: dict[str, Any] | None = None
-    if request.vault is not None:
-        public_vaults, created_vault_credential = _apply_vault_to_template(
-            client, project_id, template, request.vault, keys
-        )
-    else:
-        public_vaults = _public_vaults(template.get("vaults") or [], keys)
+    public_vaults, created_vault_credential = _apply_run_vaults(
+        client, project_id, template, request, keys
+    )
 
     task_payload: dict[str, Any] = {"template_id": template["id"]}
     if inventory_id is not None:
@@ -867,7 +1014,6 @@ def create_vault(request: VaultCreateInput) -> dict[str, Any]:
     project_id = project["id"]
     template = _find_template(client, project_id, request.template_id)
     keys = {key["id"]: key for key in client.list_keys(project_id)}
-    _validate_vault_input(template, request.vault, keys)
     public_vaults, created_vault_credential = _apply_vault_to_template(
         client, project_id, template, request.vault, keys
     )
