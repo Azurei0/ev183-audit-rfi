@@ -9,13 +9,17 @@ const els = {
     templateMeta: document.getElementById("template-meta"),
     planServers: document.getElementById("plan-servers"),
     planLogin: document.getElementById("plan-login"),
+    planSudo: document.getElementById("plan-sudo"),
     planPlaybook: document.getElementById("plan-playbook"),
     runNote: document.getElementById("run-note"),
     customize: document.getElementById("customize"),
     resetInventoryBtn: document.getElementById("reset-inventory-btn"),
+    existingInventoryBox: document.getElementById("existing-inventory-box"),
+    existingInventorySelect: document.getElementById("existing-inventory-select"),
     templateInventoryBox: document.getElementById("template-inventory-box"),
     templateInventoryName: document.getElementById("template-inventory-name"),
     templateInventoryKey: document.getElementById("template-inventory-key"),
+    templateInventorySudo: document.getElementById("template-inventory-sudo"),
     templateInventoryPreview: document.getElementById("template-inventory-preview"),
     customInventoryBox: document.getElementById("custom-inventory-box"),
     inventoryFormat: document.getElementById("inventory-format"),
@@ -29,6 +33,13 @@ const els = {
     newKeyLogin: document.getElementById("new-key-login"),
     newKeyPrivate: document.getElementById("new-key-private"),
     newKeyPassphrase: document.getElementById("new-key-passphrase"),
+    sudoSelect: document.getElementById("sudo-select"),
+    sudoKeyOptions: document.getElementById("sudo-key-options"),
+    sudoHint: document.getElementById("sudo-hint"),
+    newSudoBox: document.getElementById("new-sudo-box"),
+    newSudoName: document.getElementById("new-sudo-name"),
+    newSudoLogin: document.getElementById("new-sudo-login"),
+    newSudoPassword: document.getElementById("new-sudo-password"),
     runBtn: document.getElementById("run-btn"),
     formError: document.getElementById("form-error"),
     runStatus: document.getElementById("run-status"),
@@ -115,11 +126,6 @@ function keyById(id) {
 
 function repositoryById(id) {
     return state.repositories.find((repository) => repository.id === id) || null;
-}
-
-function keyLabel(key) {
-    if (!key) return "No credential";
-    return `${key.name} (${KEY_TYPE_LABELS[key.type] || key.type})`;
 }
 
 function truncateInventory(text) {
@@ -210,6 +216,25 @@ function getInventoryMode() {
     return checked ? checked.value : "template";
 }
 
+function selectedExistingInventory() {
+    const id = Number(els.existingInventorySelect.value);
+    return state.inventories.find((inventory) => inventory.id === id) || null;
+}
+
+// The inventory whose saved login/sudo are inherited when the user keeps the
+// "use saved ..." options. For custom lists this is still the template's
+// inventory; for "existing" mode it is the chosen project inventory.
+function activeBaseInventory() {
+    if (getInventoryMode() === "existing") return selectedExistingInventory();
+    const template = selectedTemplate();
+    return template ? inventoryById(template.inventory_id) : null;
+}
+
+function sudoKeyLabel(key) {
+    if (!key || key.type === "none") return "No sudo password";
+    return `${key.name} (password)`;
+}
+
 function fillCustomInventory(force = false) {
     const template = selectedTemplate();
     const templateKey = template ? String(template.id) : "";
@@ -227,20 +252,31 @@ function fillCustomInventory(force = false) {
 }
 
 function renderTemplateInventory() {
-    const template = selectedTemplate();
-    const inventory = template ? inventoryById(template.inventory_id) : null;
-    els.templateInventoryBox.classList.toggle("hidden", getInventoryMode() === "custom");
+    const mode = getInventoryMode();
+    const inventory = activeBaseInventory();
+    els.templateInventoryBox.classList.toggle("hidden", mode === "custom");
+    els.existingInventoryBox.classList.toggle("hidden", mode !== "existing");
 
     if (!inventory) {
-        els.templateInventoryName.textContent = "No inventory attached";
-        els.templateInventoryKey.textContent = "None";
+        els.templateInventoryName.textContent =
+            mode === "existing" ? "No inventory selected" : "No inventory attached";
+        els.templateInventoryKey.textContent = "No login";
+        els.templateInventorySudo.textContent = "No sudo password";
         els.templateInventoryPreview.textContent = "";
         return;
     }
 
     els.templateInventoryName.textContent = inventory.name;
-    els.templateInventoryKey.textContent = keyLabel(keyById(inventory.ssh_key_id));
-    els.templateInventoryPreview.textContent = truncateInventory(inventory.inventory);
+    els.templateInventoryKey.textContent = credentialPlanLabel(
+        keyById(inventory.ssh_key_id)
+    );
+    els.templateInventorySudo.textContent = sudoKeyLabel(
+        keyById(inventory.become_key_id)
+    );
+    const previewText = inventory.inventory || "";
+    els.templateInventoryPreview.textContent = previewText
+        ? truncateInventory(previewText)
+        : `(${inventory.type || "inventory"} inventory)`;
 }
 
 function renderTemplateMeta() {
@@ -274,7 +310,7 @@ function renderSelectedTemplate(forceInventoryFill = false) {
     }
 
     renderCredentialHint();
-    renderRunPlan();
+    updateSudoUi();
 }
 
 function credentialPlanLabel(key) {
@@ -297,23 +333,29 @@ function countCustomInventoryEntries() {
 
 function renderRunPlan() {
     const template = selectedTemplate();
-    const inventory = template ? inventoryById(template.inventory_id) : null;
-    const inherited = inventory ? keyById(inventory.ssh_key_id) : null;
+    const templateInventory = template ? inventoryById(template.inventory_id) : null;
+    const base = activeBaseInventory();
+    const inheritedLogin = base ? keyById(base.ssh_key_id) : null;
+    const inheritedSudo = base ? keyById(base.become_key_id) : null;
     const selection = credentialSelection();
+    const sudoSel = sudoSelection();
 
     if (!template) {
         els.planServers.textContent = "\u2014";
         els.planLogin.textContent = "\u2014";
+        els.planSudo.textContent = "\u2014";
         els.planPlaybook.textContent = "\u2014";
         els.planServers.classList.remove("warn");
         els.planLogin.classList.remove("warn");
+        els.planSudo.classList.remove("warn");
         els.runNote.textContent = "Choose a template to see what will run.";
         return;
     }
 
+    const inventoryMode = getInventoryMode();
     let servers;
     let serversWarning = false;
-    if (getInventoryMode() === "custom") {
+    if (inventoryMode === "custom") {
         const entries = countCustomInventoryEntries();
         if (entries === 0) {
             servers = "Custom list (no servers yet)";
@@ -321,8 +363,16 @@ function renderRunPlan() {
         } else {
             servers = `Custom list (${entries} ${entries === 1 ? "entry" : "entries"})`;
         }
-    } else if (inventory) {
-        servers = inventory.name;
+    } else if (inventoryMode === "existing") {
+        const existing = selectedExistingInventory();
+        if (existing) {
+            servers = existing.name;
+        } else {
+            servers = "No inventory selected";
+            serversWarning = true;
+        }
+    } else if (templateInventory) {
+        servers = templateInventory.name;
     } else {
         servers = "No server list in template";
         serversWarning = true;
@@ -331,7 +381,7 @@ function renderRunPlan() {
     let login;
     let loginWarning = false;
     if (selection.mode === "inventory") {
-        login = credentialPlanLabel(inherited);
+        login = credentialPlanLabel(inheritedLogin);
     } else if (selection.mode === "none") {
         login = "No login";
     } else if (selection.mode === "existing") {
@@ -346,17 +396,48 @@ function renderRunPlan() {
         login = "\u2014";
     }
 
+    let sudo;
+    let sudoWarning = false;
+    if (sudoSel.mode === "inventory") {
+        sudo =
+            inheritedSudo && inheritedSudo.type !== "none"
+                ? `${inheritedSudo.name} (from inventory)`
+                : "No sudo password";
+    } else if (sudoSel.mode === "none") {
+        sudo = "No sudo password";
+    } else if (sudoSel.mode === "existing") {
+        const key = keyById(sudoSel.keyId);
+        sudo = key ? `${key.name} (password)` : "Unknown sudo key";
+        sudoWarning = !key;
+    } else if (sudoSel.mode === "new") {
+        const name = els.newSudoName.value.trim();
+        sudo = name ? `New sudo: ${name}` : "New sudo password (unnamed)";
+        sudoWarning = !name;
+    } else {
+        sudo = "\u2014";
+    }
+
     els.planServers.textContent = servers;
     els.planServers.classList.toggle("warn", serversWarning);
     els.planLogin.textContent = login;
     els.planLogin.classList.toggle("warn", loginWarning);
+    els.planSudo.textContent = sudo;
+    els.planSudo.classList.toggle("warn", sudoWarning);
     els.planPlaybook.textContent = template.playbook || "\u2014";
 
-    const usingOverrides =
-        getInventoryMode() === "custom" || selection.mode !== "inventory";
-    els.runNote.textContent = usingOverrides
-        ? "This run uses your custom selections above."
-        : "This run uses the template's saved servers and login.";
+    const usingCustomSelections =
+        inventoryMode === "custom" ||
+        selection.mode !== "inventory" ||
+        sudoSel.mode !== "inventory";
+    if (usingCustomSelections) {
+        els.runNote.textContent = "This run uses your custom selections above.";
+    } else if (inventoryMode === "existing") {
+        els.runNote.textContent =
+            "This run reuses the selected inventory's servers, login and sudo settings.";
+    } else {
+        els.runNote.textContent =
+            "This run uses the template's saved servers, login and sudo settings.";
+    }
 }
 
 function hideResultBanner() {
@@ -373,7 +454,7 @@ function failureTips(output) {
 
     if (/permission denied|authentication failed|invalid password|publickey|host key verification/.test(text)) {
         tips.push(
-            "The server rejected the login. Check the username and SSH key/password under \u201cChange servers or login\u201d."
+            "The server rejected the login. Check the username and SSH key/password under \u201cChange servers, login or sudo\u201d."
         );
     }
     if (/unreachable|could not resolve hostname|name or service not known|connection refused|no route to host|timed out/.test(text)) {
@@ -383,7 +464,7 @@ function failureTips(output) {
     }
     if (/missing sudo password|sudo: a password is required|become password/.test(text)) {
         tips.push(
-            "The playbook needs sudo, but no sudo password was supplied. Use a login credential that can escalate privileges."
+            "The playbook needs sudo, but no usable sudo password was supplied. Choose a sudo credential that can escalate privileges."
         );
     }
     if (/syntax error|error while loading yaml|failed to parse|could not find or access|is not a valid attribute/.test(text)) {
@@ -393,10 +474,12 @@ function failureTips(output) {
     }
     if (!tips.length) {
         tips.push(
-            "Open the template in Semaphore to review the playbook and its variables, or adjust the servers/login and try again."
+            "Open the template in Semaphore to review the playbook and its variables, or adjust the servers, login or sudo settings and try again."
         );
     }
-    tips.push("You can change the servers or login above and press \u201cRun now\u201d again.");
+    tips.push(
+        "You can change the servers, login or sudo settings above and press \u201cRun now\u201d again."
+    );
     return tips.slice(0, 4);
 }
 
@@ -490,6 +573,39 @@ function populateProjects() {
     els.projectSelect.disabled = taskRunning;
 }
 
+function populateExistingInventories(forceTemplate = false) {
+    const previous = els.existingInventorySelect.value;
+    els.existingInventorySelect.replaceChildren();
+
+    const sorted = [...state.inventories].sort((a, b) => a.name.localeCompare(b.name));
+    if (!sorted.length) {
+        els.existingInventorySelect.append(new Option("No inventories in this project", ""));
+        els.existingInventorySelect.disabled = true;
+        return;
+    }
+
+    sorted.forEach((inventory) => {
+        const kind = inventory.type || "inventory";
+        els.existingInventorySelect.append(
+            new Option(`${inventory.name} (${kind})`, String(inventory.id))
+        );
+    });
+    els.existingInventorySelect.disabled = false;
+
+    const template = selectedTemplate();
+    const templateInventoryId =
+        template && template.inventory_id ? String(template.inventory_id) : null;
+    let target;
+    if (!forceTemplate && previous && sorted.some((inv) => String(inv.id) === previous)) {
+        target = previous;
+    } else if (templateInventoryId && sorted.some((inv) => String(inv.id) === templateInventoryId)) {
+        target = templateInventoryId;
+    } else {
+        target = String(sorted[0].id);
+    }
+    els.existingInventorySelect.value = target;
+}
+
 function resetRunView() {
     cancelPoll();
     runToken += 1;
@@ -514,6 +630,7 @@ function resetRunView() {
     );
     if (defaultInventoryMode) defaultInventoryMode.checked = true;
     els.customInventoryBox.classList.add("hidden");
+    els.existingInventoryBox.classList.add("hidden");
     els.templateInventoryBox.classList.remove("hidden");
     if (els.customize) els.customize.open = false;
 
@@ -525,8 +642,12 @@ function resetRunView() {
     els.newKeyLogin.value = "";
     els.newKeyPrivate.value = "";
     els.newKeyPassphrase.value = "";
+    els.sudoSelect.value = "inventory";
+    els.newSudoName.value = "";
+    els.newSudoLogin.value = "root";
+    els.newSudoPassword.value = "";
     updateCredentialUi();
-    renderRunPlan();
+    updateSudoUi();
 }
 
 function populateTemplates() {
@@ -571,6 +692,19 @@ function populateKeys() {
         els.credentialSelect.value = previous;
     }
     updateCredentialUi();
+
+    const previousSudo = els.sudoSelect.value;
+    els.sudoKeyOptions.replaceChildren();
+    state.keys
+        .filter((key) => key.type === "login_password")
+        .forEach((key) => {
+            els.sudoKeyOptions.append(new Option(`${key.name} (password)`, `key:${key.id}`));
+        });
+    const sudoOptions = Array.from(els.sudoSelect.options).map((option) => option.value);
+    if (!sudoOptions.includes(previousSudo)) {
+        els.sudoSelect.value = "inventory";
+    }
+    updateSudoUi();
 }
 
 function credentialSelection() {
@@ -581,16 +715,23 @@ function credentialSelection() {
     return { mode: value, keyId: null };
 }
 
+function sudoSelection() {
+    const value = els.sudoSelect.value;
+    if (value.startsWith("key:")) {
+        return { mode: "existing", keyId: Number(value.slice(4)) };
+    }
+    return { mode: value, keyId: null };
+}
+
 function renderCredentialHint() {
-    const template = selectedTemplate();
-    const inventory = template ? inventoryById(template.inventory_id) : null;
+    const inventory = activeBaseInventory();
     const inherited = inventory ? keyById(inventory.ssh_key_id) : null;
     const selection = credentialSelection();
 
     if (selection.mode === "inventory") {
         els.credentialHint.textContent = inherited
-            ? `Uses the login already saved with this template: "${inherited.name}".`
-            : "The template has no saved login. The run will start without one.";
+            ? `Uses the login already saved with this inventory: "${inherited.name}".`
+            : "The selected inventory has no saved login. The run will start without one.";
     } else if (selection.mode === "none") {
         els.credentialHint.textContent =
             "No login will be used. Only choose this if the servers do not require an SSH key or password.";
@@ -616,9 +757,47 @@ function updateCredentialUi() {
     renderRunPlan();
 }
 
+function renderSudoHint() {
+    const inventory = activeBaseInventory();
+    const inherited = inventory ? keyById(inventory.become_key_id) : null;
+    const selection = sudoSelection();
+
+    if (selection.mode === "inventory") {
+        els.sudoHint.textContent =
+            inherited && inherited.type !== "none"
+                ? `Uses the sudo credential saved on this inventory: "${inherited.name}".`
+                : "The selected inventory has no sudo password saved; passwordless sudo will be used.";
+    } else if (selection.mode === "none") {
+        els.sudoHint.textContent =
+            "No sudo password will be attached. Use this when the server allows passwordless sudo (or does not need sudo).";
+    } else if (selection.mode === "existing") {
+        const key = keyById(selection.keyId);
+        els.sudoHint.textContent = key
+            ? `Uses the saved password key "${key.name}" as the sudo credential. Its login is the sudo user.`
+            : "The selected sudo key no longer exists. Choose another or add a new sudo password.";
+    } else if (selection.mode === "new") {
+        els.sudoHint.textContent =
+            "Creates a login/password key in Semaphore and attaches it as this run's sudo credential.";
+    }
+}
+
+function updateSudoUi() {
+    const selection = sudoSelection();
+    const isNew = selection.mode === "new";
+    els.newSudoBox.classList.toggle("hidden", !isNew);
+    if (isNew && !els.newSudoName.value.trim()) {
+        els.newSudoName.value = `ui-sudo-${new Date().toISOString().slice(0, 19).replace(/[-:T]/g, "")}`;
+    }
+    renderSudoHint();
+    renderRunPlan();
+}
+
 function syncInventoryModeUi() {
-    const custom = getInventoryMode() === "custom";
+    const mode = getInventoryMode();
+    const custom = mode === "custom";
+    const existing = mode === "existing";
     els.customInventoryBox.classList.toggle("hidden", !custom);
+    els.existingInventoryBox.classList.toggle("hidden", !existing);
     els.templateInventoryBox.classList.toggle("hidden", custom);
     if (custom) fillCustomInventory(false);
     renderRunPlan();
@@ -644,6 +823,7 @@ function renderRunMeta() {
     addMeta("template", runInfo.templateName);
     addMeta("servers", runInfo.inventoryName || "template's saved servers");
     addMeta("login", runInfo.credential || "saved login");
+    addMeta("sudo", runInfo.sudo || "no sudo password");
     if (runInfo.task && runInfo.task.start) {
         addMeta("started", formatTime(runInfo.task.start));
     }
@@ -656,6 +836,7 @@ function outputHeader() {
         `Task #${runInfo.taskId}  |  ${runInfo.templateName}`,
         `Servers: ${runInfo.inventoryName || "template's saved servers"}`,
         `Login: ${runInfo.credential || "saved login"}`,
+        `Sudo: ${runInfo.sudo || "no sudo password"}`,
     ];
     return `${lines.join("\n")}\n${"-".repeat(72)}\n`;
 }
@@ -788,6 +969,14 @@ async function startRun() {
         return;
     }
 
+    const selectedInv = inventoryMode === "existing" ? selectedExistingInventory() : null;
+    if (inventoryMode === "existing" && !selectedInv) {
+        els.customize.open = true;
+        showError("Choose an existing inventory, or switch back to the template's servers.");
+        els.existingInventorySelect.focus();
+        return;
+    }
+
     const credential = credentialSelection();
     const newKey =
         credential.mode === "new"
@@ -806,6 +995,35 @@ async function startRun() {
         return;
     }
 
+    const sudoSel = sudoSelection();
+    const newSudo =
+        sudoSel.mode === "new"
+            ? {
+                  name: els.newSudoName.value.trim(),
+                  login: els.newSudoLogin.value.trim() || "root",
+                  password: els.newSudoPassword.value,
+              }
+            : null;
+    if (sudoSel.mode === "new" && !newSudo.password) {
+        els.customize.open = true;
+        showError("Enter the sudo password for the new sudo credential, or choose an existing sudo credential.");
+        els.newSudoPassword.focus();
+        return;
+    }
+
+    const needsInventoryOverride =
+        inventoryMode === "custom" ||
+        (inventoryMode === "existing" && selectedInv && selectedInv.id !== template.inventory_id) ||
+        credential.mode !== "inventory" ||
+        sudoSel.mode !== "inventory";
+    if (needsInventoryOverride && template.allow_override_inventory === false) {
+        showError(
+            "This template does not allow changing servers, login or sudo at run time. " +
+                "Enable \u201cAllow override inventory\u201d on the template in Semaphore, or keep the template's saved defaults."
+        );
+        return;
+    }
+
     const projectId = state.projectId;
     const projectName = state.project ? state.project.name : `#${projectId}`;
     const payload = {
@@ -813,6 +1031,7 @@ async function startRun() {
         template_id: template.id,
         inventory: {
             mode: inventoryMode,
+            inventory_id: selectedInv ? selectedInv.id : null,
             format: els.inventoryFormat.value,
             text: els.inventoryText.value,
             name: els.inventoryName.value.trim(),
@@ -821,6 +1040,11 @@ async function startRun() {
             mode: credential.mode,
             key_id: credential.keyId,
             new_key: newKey,
+        },
+        sudo: {
+            mode: sudoSel.mode,
+            key_id: sudoSel.keyId,
+            new_key: newSudo,
         },
     };
 
@@ -855,8 +1079,15 @@ async function startRun() {
             projectId: (data.project && data.project.id) || projectId,
             projectName: (data.project && data.project.name) || projectName,
             templateName: (data.template && data.template.name) || template.name,
-            inventoryName: data.inventory_name || (inventoryMode === "template" ? "template's saved servers" : "custom server list"),
+            inventoryName:
+                data.inventory_name ||
+                (inventoryMode === "template"
+                    ? "template's saved servers"
+                    : inventoryMode === "existing"
+                      ? (selectedInv && selectedInv.name) || "selected inventory"
+                      : "custom server list"),
             credential: data.credential || "saved login",
+            sudo: data.sudo || "no sudo password",
             task: { status: data.status || "waiting" },
         };
         setStatus(data.status || "waiting");
@@ -917,9 +1148,11 @@ async function loadState(projectId = state.projectId, allowFallback = true) {
             throw error;
         }
 
+        const previousProjectId = state.projectId;
         state.projects = data.projects || [];
         state.project = data.project || null;
         state.projectId = state.project ? state.project.id : null;
+        const projectChanged = previousProjectId !== state.projectId;
         state.templates = data.templates || [];
         state.inventories = data.inventories || [];
         state.keys = data.keys || [];
@@ -936,6 +1169,7 @@ async function loadState(projectId = state.projectId, allowFallback = true) {
 
         populateProjects();
         populateTemplates();
+        populateExistingInventories(projectChanged || !loadedOnce);
         populateKeys();
         renderSelectedTemplate(!loadedOnce);
         loadedOnce = true;
@@ -994,10 +1228,17 @@ document.querySelectorAll('input[name="inventory-mode"]').forEach((input) => {
         syncInventoryModeUi();
         renderTemplateInventory();
         renderCredentialHint();
+        updateSudoUi();
     });
 });
 
+els.existingInventorySelect.addEventListener("change", () => {
+    renderTemplateInventory();
+    renderCredentialHint();
+    updateSudoUi();
+});
 els.credentialSelect.addEventListener("change", updateCredentialUi);
+els.sudoSelect.addEventListener("change", updateSudoUi);
 els.refreshBtn.addEventListener("click", () => loadState(state.projectId));
 els.runBtn.addEventListener("click", startRun);
 els.stopBtn.addEventListener("click", stopRun);
@@ -1009,11 +1250,13 @@ els.resetInventoryBtn.addEventListener("click", () => {
     syncInventoryModeUi();
     renderTemplateInventory();
     renderCredentialHint();
+    updateSudoUi();
     clearError();
 });
 els.inventoryText.addEventListener("input", renderRunPlan);
 els.inventoryFormat.addEventListener("change", renderRunPlan);
 els.newKeyName.addEventListener("input", renderRunPlan);
+els.newSudoName.addEventListener("input", renderRunPlan);
 els.copyBtn.addEventListener("click", copyLog);
 els.downloadBtn.addEventListener("click", downloadLog);
 els.autoscroll.addEventListener("change", () => {

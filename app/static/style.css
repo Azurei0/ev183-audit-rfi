@@ -355,6 +355,17 @@ select optgroup {
     outline-offset: 1px;
 }
 
+.segmented-3 {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.segmented-3 span {
+    padding: 8px 4px;
+    font-size: 12px;
+    line-height: 1.25;
+    white-space: normal;
+}
+
 .info-box {
     background: rgba(8, 16, 29, 0.65);
     border: 1px solid var(--border);

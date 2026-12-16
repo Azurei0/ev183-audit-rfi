@@ -5,8 +5,9 @@ A small Python web UI for **Semaphore UI** that shows how to drive Semaphore ove
 It covers the full workflow requested:
 
 - switch between **Semaphore projects** and list their task templates in a **dropdown**,
-- run with the **template inventory** or a **custom inventory** (INI or YAML),
+- run with the **template inventory**, **reuse any existing inventory** from the project, or enter a **custom inventory** (INI or YAML),
 - optionally use **custom managed-host credentials** — inherit the inventory key, use no credentials, pick an existing key, or create a new SSH key from the browser,
+- optionally choose a **sudo (become) credential** — inherit the inventory's sudo credential, use no sudo password, pick an existing password key, or create a new sudo password,
 - start a task and **poll its output** until it finishes,
 - comes with a disposable **Docker Compose test environment**: Semaphore UI, two demo projects, demo Ansible templates (SSH and local/no-credentials), a small SSH target host, and an **Ubuntu 24.04 test VM** for your own playbooks.
 
@@ -324,10 +325,10 @@ If you use a real Git repository later, set the repository URL to the Git URL, c
 The UI is designed so someone who has never used Ansible can safely run a template:
 
 - A **three-step guide** says exactly what to do: pick a project, pick a template, press **Run now**.
-- **“What will run”** shows the servers, login and playbook before anything starts.
-- Server and login overrides are hidden behind a collapsed **“Change servers or login (optional)”** section. Most users never need to open it.
-- Technical terms are explained in a short **“New to Ansible?”** glossary: template, playbook, inventory, credentials.
-- The run button validates common mistakes first (no servers, no private key) and points at the field to fix.
+- **“What will run”** shows the servers, login, sudo and playbook before anything starts.
+- Server, login and sudo overrides are hidden behind a collapsed **“Change servers, login or sudo (optional)”** section. Most users never need to open it.
+- Technical terms are explained in a short **“New to Ansible?”** glossary: template, playbook, inventory, credentials, sudo credential.
+- The run button validates common mistakes first (no servers, no private key, no sudo password, missing inventory) and points at the field to fix.
 - **Run result banners** replace bare exit codes with plain-language outcomes and suggestions:
   - login rejected → check the username/key,
   - unreachable server → check the address/network,
@@ -335,16 +336,17 @@ The UI is designed so someone who has never used Ansible can safely run a templa
   - stopped/rejected runs are explained too.
 - **Copy log** and **Download** buttons make it easy to share the output.
 - Project and template pickers are locked while a task is running, and the “last run” chip updates immediately.
-- Changing projects resets any custom servers/login so settings cannot leak across projects.
+- Changing projects resets any custom servers/login/sudo so settings cannot leak across projects.
 
 ## Using the UI
 
 1. **Project** — the dropdown lists every project visible to the Semaphore user (admin sees all). The initial project is `SEMAPHORE_PROJECT` from `.env`; the last selection is remembered in the browser. Switching projects reloads templates, inventories, keys and repositories for that project.
 2. **Task template** — fetch the selected project's templates and choose one. `Demo Project` seeds `Demo: Connectivity check` (Ansible over SSH to `ssh-target`), `Demo: Local check` (runs inside the Semaphore container, no managed-host credentials), and `Test VM: My playbook` (your editable playbook against the Ubuntu test VM). The chips show the playbook, inventory, repository and last run status.
-3. **Check “What will run”** — confirms the server list, login and playbook. For the demo, the defaults are already correct, so you can press **Run now** immediately.
-4. **Optional overrides** — open **Change servers or login** only when needed:
-   - *Servers*: use the template's inventory, or paste a custom INI/YAML list. The text is saved as a new Semaphore inventory for this run and pre-filled from the template.
-   - *Login*: keep the saved login (recommended), choose another existing key, use no login, or paste a new SSH private key. The backend creates the key in Semaphore and attaches it to the run's inventory.
+3. **Check “What will run”** — confirms the server list, login, sudo credential and playbook. For the demo, the defaults are already correct, so you can press **Run now** immediately.
+4. **Optional overrides** — open **Change servers, login or sudo** only when needed:
+   - *Servers*: choose **Template servers**, **Existing inventory** (reuse an inventory that already exists in the project), or **Custom list** (paste INI/YAML). An existing inventory is reused directly with no copy unless you also change login/sudo. A custom list is saved as a new inventory for the run and is pre-filled from the template.
+   - *Login*: keep the saved inventory login (recommended), choose another existing key, use no login, or paste a new SSH private key. The backend creates the key in Semaphore and attaches it to the run's inventory.
+   - *Sudo credential*: keep the inventory's sudo credential (recommended), use no sudo password (for passwordless sudo), choose an existing password key, or add a new sudo password (name, sudo user such as `root`, password). This maps to Semaphore's inventory `become_key_id`.
 5. **Run now** — a Semaphore task is created, the status pill follows `waiting → running → success/error`, and the Ansible output appears in the terminal panel. **Stop task** asks Semaphore to stop the run.
 
 Templates, inventories and access keys are always scoped to the selected project.
@@ -374,20 +376,27 @@ The app uses these Semaphore v2 endpoints:
 | `POST` | `/api/auth/login` | create a session cookie (or use `SEMAPHORE_API_TOKEN`) |
 | `GET` | `/api/projects` | project dropdown + resolve `SEMAPHORE_PROJECT` |
 | `GET` | `/api/project/{id}/templates` | template dropdown |
-| `GET` | `/api/project/{id}/inventory` | template inventory + credential info |
-| `POST` | `/api/project/{id}/inventory` | save a custom inventory for a run |
-| `GET` | `/api/project/{id}/keys` | list existing credentials |
-| `POST` | `/api/project/{id}/keys` | create a new SSH key |
+| `GET` | `/api/project/{id}/inventory` | template/existing inventory and credential info |
+| `POST` | `/api/project/{id}/inventory` | create a custom inventory or an override copy |
+| `GET` | `/api/project/{id}/keys` | list existing login and password keys |
+| `POST` | `/api/project/{id}/keys` | create a new SSH key or login/password key (including sudo) |
 | `GET` | `/api/project/{id}/repositories` | template metadata |
 | `POST` | `/api/project/{id}/tasks` | start a task, optionally with `inventory_id` |
 | `GET` | `/api/project/{id}/tasks/{task_id}` | task status |
 | `GET` | `/api/project/{id}/tasks/{task_id}/output` | task output lines |
 | `POST` | `/api/project/{id}/tasks/{task_id}/stop` | stop a task |
 
-Two details make the custom inventory/credentials flow work:
+### How inventory, login and sudo overrides work
 
-1. Semaphore only honours a task-level `inventory_id` when the template has `task_params.allow_override_inventory: true`. The bootstrap script enables it on the demo templates.
-2. Managed-host credentials live on the **inventory** (`ssh_key_id`), not on the task. When the user overrides inventory content or credentials, the backend first creates a new Semaphore inventory with the desired text and key, then starts the task with that inventory's id.
+1. Semaphore only honours a task-level `inventory_id` when the template has `task_params.allow_override_inventory: true`. The bootstrap script, helper and UI-created templates enable it. The backend checks this and returns a clear error if the template does not allow overrides.
+2. **Reusing an existing inventory** is zero-copy: when the user selects another project inventory and keeps its own login/sudo credentials, the task is started with that existing inventory's `inventory_id`. Nothing new is created.
+3. Managed-host login credentials live on the inventory's **`ssh_key_id`**; sudo credentials live on **`become_key_id`**. Semaphore accepts a `login_password` key (or the none key) for sudo.
+4. When the login or sudo credential is overridden, or a custom server list is entered, the backend first creates a new static Semaphore inventory with the desired text and `ssh_key_id`/`become_key_id`, then starts the task with that new inventory's id. Non-static inventories can be reused directly but cannot be copied for overrides.
+5. Sudo credentials:
+   - `inventory` — inherit the selected inventory's `become_key_id`
+   - `none` — omit `become_key_id` (passwordless sudo)
+   - `existing` — attach an existing `login_password` key (`key_id`)
+   - `new` — create a `login_password` key and attach it
 
 Everything is project-scoped: the UI passes the selected project's id to `/api/state` and `/api/runs`, and task polling is scoped to the project that owns the task.
 
@@ -396,7 +405,7 @@ Everything is project-scoped: the UI passes the selected project's id to `/api/s
 | Method | Path | Purpose |
 |---|---|---|
 | `GET` | `/api/state?project_id=2` | projects, selected project, templates, inventories, keys, repositories |
-| `POST` | `/api/runs` | create inventory/key if needed, start a task (`project_id` in body) |
+| `POST` | `/api/runs` | reuse/create inventory and keys as needed, start a task (`project_id` in body) |
 | `GET` | `/api/runs/{task_id}?project_id=2` | status + output |
 | `POST` | `/api/runs/{task_id}/stop?project_id=2` | stop the task |
 | `GET` | `/api/health` | Semaphore connectivity |
@@ -436,6 +445,25 @@ To use a brand-new SSH key instead:
 }
 ```
 
+To reuse an existing inventory and attach a new sudo password:
+
+```bash
+curl -s -X POST http://127.0.0.1:8000/api/runs \
+  -H "Content-Type: application/json" \
+  -d '{
+    "project_id": 1,
+    "template_id": 4,
+    "inventory": { "mode": "existing", "inventory_id": 7 },
+    "credentials": { "mode": "inventory" },
+    "sudo": {
+      "mode": "new",
+      "new_key": { "name": "sudo-root", "login": "root", "password": "the-sudo-password" }
+    }
+  }'
+```
+
+To keep the inventory's own sudo credential, omit `sudo` or use `{"mode": "inventory"}`. To force passwordless sudo, use `{"mode": "none"}`. To pick an existing password key, use `{"mode": "existing", "key_id": 8}`.
+
 ## Project layout
 
 ```text
@@ -460,7 +488,7 @@ To use a brand-new SSH key instead:
 │   ├── smoke_test.py            # end-to-end test through the web UI API
 │   ├── run.ps1 / run.sh
 │   └── setup.ps1 / setup.sh
-├── docker-compose.yml           # Semaphore + SSH target
+├── docker-compose.yml           # Semaphore + SSH target + test VM
 ├── .env.example
 └── README.md
 ```
@@ -514,6 +542,6 @@ This is a demo, not a production deployment:
 - Semaphore, the SSH target, the test VM and the UI listen on `127.0.0.1` only.
 - The test VM runs as a privileged container so systemd can manage services. Treat it as disposable demo infrastructure.
 - The Semaphore admin password and the demo SSH key are demo values; rotate them for anything real.
-- Private keys pasted into the UI are sent to the local FastAPI backend and then to Semaphore, where they are encrypted with `SEMAPHORE_ACCESS_KEY_ENCRYPTION`. Use HTTPS if you move the app off localhost.
+- Private keys and sudo passwords pasted into the UI are sent to the local FastAPI backend and then to Semaphore, where they are stored as access keys encrypted with `SEMAPHORE_ACCESS_KEY_ENCRYPTION`. Use HTTPS if you move the app off localhost.
 - The FastAPI app keeps an admin session in memory. Put it behind authentication/reverse proxy before exposing it.
 - Custom inventories created by UI runs are kept in their project so task history remains reproducible. Delete old `UI:` inventories from Semaphore if they accumulate.

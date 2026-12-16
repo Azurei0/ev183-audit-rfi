@@ -77,6 +77,10 @@
                     <span class="plan-value" id="plan-login">&mdash;</span>
                 </div>
                 <div class="plan-row">
+                    <span class="plan-label">Sudo</span>
+                    <span class="plan-value" id="plan-sudo">&mdash;</span>
+                </div>
+                <div class="plan-row">
                     <span class="plan-label">Playbook</span>
                     <span class="plan-value plan-mono" id="plan-playbook">&mdash;</span>
                 </div>
@@ -85,7 +89,7 @@
             <details class="disclosure" id="customize">
                 <summary class="disclosure-summary">
                     <span>
-                        <span class="disclosure-title">Change servers or login</span>
+                        <span class="disclosure-title">Change servers, login or sudo</span>
                         <span class="disclosure-tag">optional</span>
                     </span>
                     <span class="disclosure-chevron" aria-hidden="true"></span>
@@ -93,20 +97,35 @@
                 <div class="disclosure-body">
                     <p class="hint intro-hint">
                         You can leave this closed. It is only needed when the template's saved
-                        server list or login is not the one you want.
+                        server list, login or sudo credential is not the one you want.
                     </p>
 
                     <fieldset class="group">
                         <legend>Servers <span class="muted">(Ansible inventory)</span></legend>
-                        <div class="segmented" id="inventory-mode">
+                        <div class="segmented segmented-3" id="inventory-mode">
                             <label>
                                 <input type="radio" name="inventory-mode" value="template" checked />
-                                <span>Use template's servers</span>
+                                <span>Template servers</span>
+                            </label>
+                            <label>
+                                <input type="radio" name="inventory-mode" value="existing" />
+                                <span>Existing inventory</span>
                             </label>
                             <label>
                                 <input type="radio" name="inventory-mode" value="custom" />
-                                <span>Enter my own list</span>
+                                <span>Custom list</span>
                             </label>
+                        </div>
+
+                        <div id="existing-inventory-box" class="hidden">
+                            <label class="field">
+                                <span class="label">Inventory in this project</span>
+                                <select id="existing-inventory-select"></select>
+                            </label>
+                            <p class="hint">
+                                Reuses this inventory directly. A copy is only created if you also
+                                change the login or sudo credential below.
+                            </p>
                         </div>
 
                         <div id="template-inventory-box" class="info-box">
@@ -117,6 +136,10 @@
                             <div class="info-row">
                                 <span class="info-label">Login</span>
                                 <span id="template-inventory-key">&mdash;</span>
+                            </div>
+                            <div class="info-row">
+                                <span class="info-label">Sudo</span>
+                                <span id="template-inventory-sudo">&mdash;</span>
                             </div>
                             <pre id="template-inventory-preview" class="inventory-preview"></pre>
                         </div>
@@ -186,12 +209,46 @@
                             </label>
                         </div>
                     </fieldset>
+
+                    <fieldset class="group">
+                        <legend>Sudo credential <span class="muted">(become password)</span></legend>
+                        <select id="sudo-select">
+                            <option value="inventory">Use inventory's sudo credential (default)</option>
+                            <option value="none">No sudo password (passwordless sudo)</option>
+                            <optgroup label="Existing password keys" id="sudo-key-options"></optgroup>
+                            <option value="new">Add a new sudo password&hellip;</option>
+                        </select>
+                        <p id="sudo-hint" class="hint">
+                            Uses the sudo credential saved on the selected inventory.
+                        </p>
+
+                        <div id="new-sudo-box" class="new-key hidden">
+                            <div class="two-col">
+                                <label class="field">
+                                    <span class="label">Credential name</span>
+                                    <input id="new-sudo-name" type="text" placeholder="ui-sudo" />
+                                </label>
+                                <label class="field">
+                                    <span class="label">Sudo user</span>
+                                    <input id="new-sudo-login" type="text" value="root" placeholder="root" />
+                                </label>
+                            </div>
+                            <label class="field">
+                                <span class="label">Sudo password <span class="required">required</span></span>
+                                <input id="new-sudo-password" type="password" autocomplete="new-password" />
+                            </label>
+                            <p class="hint">
+                                Creates a login/password key in Semaphore and attaches it as the
+                                inventory's sudo credential. The sudo user is passed as the become user.
+                            </p>
+                        </div>
+                    </fieldset>
                 </div>
             </details>
 
             <button id="run-btn" class="primary" type="button" disabled>Run now</button>
             <p id="run-note" class="run-note">
-                This run uses the template's saved servers and login.
+                This run uses the template's saved servers, login and sudo settings.
             </p>
             <div id="form-error" class="alert hidden" role="alert"></div>
 
@@ -206,6 +263,8 @@
                     <dd>The list of servers (and their addresses) Ansible connects to.</dd>
                     <dt>Credentials</dt>
                     <dd>The SSH key or password Ansible uses to log in to those servers.</dd>
+                    <dt>Sudo credential</dt>
+                    <dd>The password Ansible uses when a task needs to become root or another admin user.</dd>
                 </dl>
             </details>
         </section>

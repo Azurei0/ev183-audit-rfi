@@ -67,8 +67,21 @@ class CredentialsInput(BaseModel):
     new_key: NewKeyInput | None = None
 
 
+class NewSudoInput(BaseModel):
+    name: str = ""
+    login: str = "root"
+    password: str = ""
+
+
+class SudoInput(BaseModel):
+    mode: Literal["inventory", "none", "existing", "new"] = "inventory"
+    key_id: int | None = None
+    new_key: NewSudoInput | None = None
+
+
 class InventoryInput(BaseModel):
-    mode: Literal["template", "custom"] = "template"
+    mode: Literal["template", "existing", "custom"] = "template"
+    inventory_id: int | None = None
     format: Literal["ini", "yaml"] = "ini"
     text: str = ""
     name: str = ""
@@ -79,6 +92,7 @@ class RunInput(BaseModel):
     project_id: int | None = None
     inventory: InventoryInput = Field(default_factory=InventoryInput)
     credentials: CredentialsInput = Field(default_factory=CredentialsInput)
+    sudo: SudoInput = Field(default_factory=SudoInput)
 
 
 @app.exception_handler(SemaphoreError)
@@ -118,6 +132,7 @@ def state(project_id: int | None = None) -> dict[str, Any]:
     public_templates = []
     for template in templates:
         last_task = template.get("last_task") or None
+        task_params = template.get("task_params") or {}
         public_templates.append(
             {
                 "id": template["id"],
@@ -128,6 +143,9 @@ def state(project_id: int | None = None) -> dict[str, Any]:
                 "inventory_id": template.get("inventory_id"),
                 "repository_id": template.get("repository_id"),
                 "type": template.get("type") or "",
+                "allow_override_inventory": bool(
+                    task_params.get("allow_override_inventory")
+                ),
                 "last_task": (
                     {
                         "id": last_task.get("id"),
@@ -244,10 +262,9 @@ def _resolve_credential(
     project_id: int,
     credentials: CredentialsInput,
     inherited_key_id: int | None,
+    keys: dict[int, dict[str, Any]],
 ) -> tuple[int | None, str]:
-    """Return (access key id, human readable label)."""
-
-    keys = {key["id"]: key for key in client.list_keys(project_id)}
+    """Resolve the managed-host login key. Returns (key id, label)."""
 
     if credentials.mode == "inventory":
         key = keys.get(inherited_key_id) if inherited_key_id else None
@@ -284,37 +301,95 @@ def _resolve_credential(
     return key["id"], f"{key.get('name')} (new login)"
 
 
+def _new_sudo_key(
+    client: SemaphoreClient, project_id: int, model: NewSudoInput
+) -> dict[str, Any]:
+    if not model.password:
+        raise HTTPException(
+            status_code=400,
+            detail="A password is required when creating a new sudo credential.",
+        )
+
+    name = model.name.strip() or f"ui-sudo-{datetime.now().strftime('%Y%m%d-%H%M%S')}"
+    return client.create_key(
+        project_id,
+        {
+            "project_id": project_id,
+            "name": name,
+            "type": "login_password",
+            "login_password": {
+                "login": model.login.strip() or "root",
+                "password": model.password,
+            },
+        },
+    )
+
+
+def _resolve_sudo(
+    client: SemaphoreClient,
+    project_id: int,
+    sudo: SudoInput,
+    inherited_become_key_id: int | None,
+    keys: dict[int, dict[str, Any]],
+) -> tuple[int | None, str]:
+    """Resolve the sudo/become key. Returns (key id, label).
+
+    Semaphore stores this as Inventory.become_key_id. Only login_password keys
+    (and the special none key) are valid become credentials.
+    """
+
+    if sudo.mode == "inventory":
+        key = keys.get(inherited_become_key_id) if inherited_become_key_id else None
+        if key is None:
+            return None, "no sudo password (default)"
+        if key.get("type") == "none":
+            return key["id"], "no sudo password (default)"
+        return key["id"], f"{key.get('name')} (inventory sudo)"
+
+    if sudo.mode == "none":
+        return None, "no sudo password"
+
+    if sudo.mode == "existing":
+        if sudo.key_id is None or sudo.key_id not in keys:
+            raise HTTPException(
+                status_code=400,
+                detail="Choose an existing sudo password key or add a new one.",
+            )
+        key = keys[sudo.key_id]
+        if key.get("type") != "login_password":
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"Access key '{key.get('name')}' is not a password key. "
+                    "Sudo credentials must be a login/password key."
+                ),
+            )
+        return key["id"], f"{key.get('name')} (sudo password)"
+
+    if sudo.new_key is None:
+        raise HTTPException(
+            status_code=400,
+            detail="New sudo credentials were selected but no key details were supplied.",
+        )
+    key = _new_sudo_key(client, project_id, sudo.new_key)
+    return key["id"], f"{key.get('name')} (new sudo password)"
+
+
 def _build_inventory_payload(
     project_id: int,
     template: dict[str, Any],
     request: RunInput,
-    source_inventory: dict[str, Any] | None,
+    base_inventory: dict[str, Any] | None,
     key_id: int | None,
+    become_key_id: int | None,
     stamp: str,
 ) -> dict[str, Any]:
-    """Build the Semaphore inventory that the task will run against."""
+    """Build the inventory copy used when servers, login or sudo are overridden."""
 
     inventory_input = request.inventory
     template_name = template.get("name", "task")
 
-    if inventory_input.mode == "template":
-        if source_inventory is None:
-            raise HTTPException(
-                status_code=400,
-                detail="The selected template has no inventory. Use a custom inventory.",
-            )
-        if source_inventory.get("type") not in ("static", "static-yaml"):
-            raise HTTPException(
-                status_code=400,
-                detail=(
-                    "This demo can only copy static inventories. "
-                    "Use a custom inventory for this template."
-                ),
-            )
-        text = source_inventory.get("inventory") or ""
-        inventory_type = source_inventory.get("type")
-        suggested_name = f"UI: {template_name} ({stamp})"
-    else:
+    if inventory_input.mode == "custom":
         text = inventory_input.text
         if not text.strip():
             raise HTTPException(
@@ -323,6 +398,27 @@ def _build_inventory_payload(
             )
         inventory_type = "static-yaml" if inventory_input.format == "yaml" else "static"
         suggested_name = f"UI: {template_name} (custom, {stamp})"
+    else:
+        if base_inventory is None:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "No base inventory is available to copy. "
+                    "Choose an existing inventory or enter a custom server list."
+                ),
+            )
+        if base_inventory.get("type") not in ("static", "static-yaml"):
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "Only static inventories can be copied when overriding the login "
+                    "or sudo credential. Keep this inventory's saved credentials, "
+                    "or use a custom server list."
+                ),
+            )
+        text = base_inventory.get("inventory") or ""
+        inventory_type = base_inventory.get("type")
+        suggested_name = f"UI: {template_name} ({stamp})"
 
     payload: dict[str, Any] = {
         "project_id": project_id,
@@ -331,8 +427,10 @@ def _build_inventory_payload(
         "inventory": text,
         "ssh_key_id": key_id,
     }
-    if source_inventory and source_inventory.get("become_key_id"):
-        payload["become_key_id"] = source_inventory["become_key_id"]
+    # Omit become_key_id when the user selected "no sudo password" so the copy
+    # does not inherit a sudo credential from the base inventory.
+    if become_key_id is not None:
+        payload["become_key_id"] = become_key_id
 
     return payload
 
@@ -345,44 +443,122 @@ def create_run(request: RunInput) -> dict[str, Any]:
     template = _find_template(client, project_id, request.template_id)
     stamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
-    if request.inventory.mode == "template" and not template.get("inventory_id"):
-        raise HTTPException(
-            status_code=400,
-            detail="The selected template has no inventory. Use a custom inventory.",
-        )
-
-    source_inventory = None
-    if template.get("inventory_id"):
+    template_inventory_id = template.get("inventory_id")
+    template_inventory = None
+    if template_inventory_id:
         try:
-            source_inventory = client.get_inventory(
-                project_id, template["inventory_id"]
-            )
+            template_inventory = client.get_inventory(project_id, template_inventory_id)
         except SemaphoreError:
-            source_inventory = None
+            template_inventory = None
 
-    if request.inventory.mode == "template" and source_inventory is None:
-        raise HTTPException(
-            status_code=400,
-            detail="The template inventory no longer exists. Use a custom inventory.",
-        )
+    inventory_mode = request.inventory.mode
+    selected_inventory = None
+    if inventory_mode == "existing":
+        if request.inventory.inventory_id is None:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "Choose an existing inventory, or switch back to the template's servers."
+                ),
+            )
+        try:
+            selected_inventory = client.get_inventory(
+                project_id, request.inventory.inventory_id
+            )
+        except SemaphoreError as exc:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "The selected inventory was not found in this project. "
+                    "Refresh the page and choose another inventory."
+                ),
+            ) from exc
+        base_inventory = selected_inventory
+    elif inventory_mode == "template":
+        if not template_inventory_id:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "The selected template has no inventory. "
+                    "Choose an existing inventory or enter a custom server list."
+                ),
+            )
+        if template_inventory is None:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "The template inventory no longer exists. "
+                    "Choose an existing inventory or enter a custom server list."
+                ),
+            )
+        base_inventory = template_inventory
+    else:
+        # A custom list still inherits the template inventory's saved login and
+        # sudo credential when the user leaves those selectors on their defaults.
+        base_inventory = template_inventory
 
-    inherited_key_id = source_inventory.get("ssh_key_id") if source_inventory else None
+    keys = {key["id"]: key for key in client.list_keys(project_id)}
+
+    inherited_key_id = base_inventory.get("ssh_key_id") if base_inventory else None
     key_id, key_label = _resolve_credential(
-        client, project_id, request.credentials, inherited_key_id
+        client, project_id, request.credentials, inherited_key_id, keys
     )
 
-    # When the template inventory and its credential are both kept, the task can
-    # simply use the template as-is. Any override needs a fresh inventory that
-    # points at the chosen credential.
-    needs_inventory = (
-        request.inventory.mode == "custom" or request.credentials.mode != "inventory"
+    inherited_become_key_id = (
+        base_inventory.get("become_key_id") if base_inventory else None
+    )
+    become_key_id, sudo_label = _resolve_sudo(
+        client, project_id, request.sudo, inherited_become_key_id, keys
+    )
+
+    credential_override = request.credentials.mode != "inventory"
+    sudo_override = request.sudo.mode != "inventory"
+    needs_inventory_copy = (
+        inventory_mode == "custom" or credential_override or sudo_override
+    )
+    allow_override = bool(
+        (template.get("task_params") or {}).get("allow_override_inventory")
     )
 
     inventory_id = None
-    inventory_name = source_inventory.get("name") if source_inventory else None
-    if needs_inventory:
+    inventory_name = base_inventory.get("name") if base_inventory else None
+
+    if not needs_inventory_copy:
+        if inventory_mode == "existing":
+            assert selected_inventory is not None
+            selected_id = selected_inventory["id"]
+            if selected_id != template_inventory_id:
+                if not allow_override:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=(
+                            "This template does not allow choosing a different inventory. "
+                            "Enable 'Allow override inventory' on the template in Semaphore, "
+                            "or keep the template's own servers."
+                        ),
+                    )
+                # Reuse the existing inventory directly, without creating a copy.
+                inventory_id = selected_id
+            inventory_name = selected_inventory.get("name")
+        # Template mode with no overrides uses the template inventory directly.
+    else:
+        if not allow_override:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "This template does not allow overriding its inventory, login or "
+                    "sudo credential at run time. Enable 'Allow override inventory' "
+                    "on the template in Semaphore, or keep the template's saved defaults."
+                ),
+            )
         payload = _build_inventory_payload(
-            project_id, template, request, source_inventory, key_id, stamp
+            project_id,
+            template,
+            request,
+            base_inventory,
+            key_id,
+            become_key_id,
+            stamp,
         )
         inventory = client.create_inventory(project_id, payload)
         inventory_id = inventory["id"]
@@ -401,6 +577,7 @@ def create_run(request: RunInput) -> dict[str, Any]:
         "inventory_id": inventory_id,
         "inventory_name": inventory_name,
         "credential": key_label,
+        "sudo": sudo_label,
     }
 
 
