@@ -391,6 +391,13 @@ select optgroup {
     color: var(--ok);
 }
 
+.vault-opt-in {
+    margin: 10px 0 14px;
+    color: #cfdcee;
+    font-weight: 600;
+    font-size: 12.5px;
+}
+
 .vault-check {
     display: inline-flex;
     align-items: center;

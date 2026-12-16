@@ -1,0 +1,13 @@
+---
+# Opt-in Ansible Vault demo. The encrypted vars file is decrypted only when the
+# task enables Ansible Vault and selects the demo vault (vault ID "demo").
+- name: Ansible Vault opt-in demo
+  hosts: all
+  become: true
+  gather_facts: false
+  vars_files:
+    - vault-demo-secrets.yml
+  tasks:
+    - name: Show the encrypted vars marker
+      ansible.builtin.debug:
+        msg: "{{ vault_demo_message }}"

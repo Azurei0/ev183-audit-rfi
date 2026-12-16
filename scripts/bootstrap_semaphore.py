@@ -224,6 +224,30 @@ def ensure_template(
     return template
 
 
+def remove_template_vault(
+    api: Api, project_id: int, template_id: int, vault_id: str, key_id: int
+) -> None:
+    template = api.get(project_path(project_id, f"/templates/{template_id}"))
+    vaults = template.get("vaults") or []
+    label = (vault_id or "default").strip().lower() or "default"
+    remaining = [
+        item
+        for item in vaults
+        if not (
+            str(item.get("name") or "default").strip().lower() == label
+            and item.get("vault_key_id") == key_id
+        )
+    ]
+    if len(remaining) == len(vaults):
+        return
+    template["vaults"] = remaining
+    api.put(project_path(project_id, f"/templates/{template_id}"), template)
+    print(
+        f"  template vault removed  {label} from #{template_id} "
+        f"{template.get('name', '')}"
+    )
+
+
 def ensure_template_vault(
     api: Api, project_id: int, template_id: int, vault_id: str, key_id: int
 ) -> None:
@@ -360,17 +384,40 @@ def seed_main_project(api: Api, project: dict, private_key: str, ssh_password: s
         "login_password",
         login_password={"login": "vault", "password": DEMO_VAULT_PASSWORD},
     )
-    ensure_template_vault(
+    # Ansible Vault is opt-in: keep the normal Test VM template free of the
+    # demo vault so pressing Run now works without any vault selected.
+    remove_template_vault(
         api,
         project_id,
         test_vm_template["id"],
         DEMO_VAULT_ID,
         demo_vault_key["id"],
     )
+    vault_demo_template = ensure_template(
+        api,
+        project_id,
+        "Demo: Ansible Vault (opt-in)",
+        "Opt-in Ansible Vault demo: open Ansible Vault, tick Use Ansible Vault for this task, and keep vault demo (credential demo-vault) selected.",
+        "vault-demo.yml",
+        repo["id"],
+        test_vm_inventory["id"],
+    )
+    ensure_template_vault(
+        api,
+        project_id,
+        vault_demo_template["id"],
+        DEMO_VAULT_ID,
+        demo_vault_key["id"],
+    )
 
     return {
         "project": project,
-        "templates": [managed_template, local_template, test_vm_template],
+        "templates": [
+            managed_template,
+            local_template,
+            test_vm_template,
+            vault_demo_template,
+        ],
         "inventories": [managed_inventory, local_inventory, test_vm_inventory],
     }
 

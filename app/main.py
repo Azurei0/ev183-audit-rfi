@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import logging
 import os
+import threading
 import time
 from datetime import datetime
 from functools import lru_cache
@@ -35,6 +37,11 @@ SEMAPHORE_VERIFY_SSL = os.getenv("SEMAPHORE_VERIFY_SSL", "1").strip().lower() no
 STATIC_DIR = Path(__file__).parent / "static"
 
 FINISHED_STATUSES = {"success", "error", "stopped", "rejected"}
+logger = logging.getLogger(__name__)
+# Semaphore loads the template snapshot synchronously when a task is queued.
+# Serialize the brief apply -> create task -> restore window so concurrent runs
+# cannot observe another run's temporary vault selection.
+_vault_write_lock = threading.Lock()
 
 app = FastAPI(
     title="Semaphore Runner",
@@ -591,6 +598,25 @@ def _resolve_vault_key(
     return key_id, created_credential
 
 
+def _vaults_for_update(vaults: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Send vaults without row IDs so Semaphore inserts the exact desired set.
+
+    UpdateTemplateVaults updates by ID and deletes rows missing from the
+    request. Restoring a vault that was temporarily removed must therefore
+    insert it fresh, not update a deleted row ID.
+    """
+
+    return [
+        {
+            "name": item.get("name"),
+            "type": item.get("type") or "password",
+            "vault_key_id": item.get("vault_key_id"),
+            "script": item.get("script"),
+        }
+        for item in vaults
+    ]
+
+
 def _save_template_vaults(
     client: SemaphoreClient,
     project_id: int,
@@ -599,7 +625,7 @@ def _save_template_vaults(
     created_credential: dict[str, Any] | None,
 ) -> None:
     payload = dict(template)
-    payload["vaults"] = updated_vaults
+    payload["vaults"] = _vaults_for_update(updated_vaults)
     try:
         client.update_template(project_id, template["id"], payload)
     except Exception:
@@ -654,14 +680,58 @@ def _apply_vault_to_template(
     return _public_vaults(updated_vaults, keys), created_credential
 
 
-def _apply_run_vaults(
+def _vault_signature(vaults: list[dict[str, Any]]) -> list[tuple[Any, ...]]:
+    return [
+        (
+            _vault_label(item),
+            item.get("type") or "password",
+            item.get("vault_key_id"),
+            item.get("script"),
+        )
+        for item in vaults
+    ]
+
+
+def _upsert_vault_entry(
+    vaults: list[dict[str, Any]],
+    entry: dict[str, Any],
+    label: str,
+    fallback: dict[str, Any] | None = None,
+) -> list[dict[str, Any]]:
+    updated = [dict(item) for item in vaults]
+    existing_index = next(
+        (
+            index
+            for index, item in enumerate(updated)
+            if _vault_label(item) == label
+        ),
+        None,
+    )
+    if existing_index is not None:
+        existing = updated[existing_index]
+        if existing.get("id") is not None:
+            entry["id"] = existing["id"]
+        updated[existing_index] = entry
+    else:
+        if fallback is not None and fallback.get("id") is not None:
+            entry["id"] = fallback["id"]
+        updated.append(entry)
+    return updated
+
+
+def _plan_run_vaults(
     client: SemaphoreClient,
     project_id: int,
     template: dict[str, Any],
     request: RunInput,
     keys: dict[int, dict[str, Any]],
-) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
-    """Apply the task-level vault selection and optional new vault to the template."""
+) -> dict[str, Any]:
+    """Build the task's active vault set and the template's saved vault catalog.
+
+    Vaults are opt-in for a run: an omitted or empty ``selected_vaults`` starts
+    with no existing template vaults. A new/updated ``vault`` in the request is
+    always included in the task's active set and is also saved to the catalog.
+    """
 
     original_vaults = [dict(item) for item in (template.get("vaults") or [])]
     available: dict[str, dict[str, Any]] = {}
@@ -672,83 +742,53 @@ def _apply_run_vaults(
     if request.vault is not None:
         _, new_label = _normalise_vault_name(request.vault.name)
 
-    selected_labels: set[str] | None = None
-    if request.selected_vaults is not None:
-        selected_labels = set()
-        for raw in request.selected_vaults:
-            label = str(raw or "default").strip().lower() or "default"
-            if label not in available and label != new_label:
-                raise HTTPException(
-                    status_code=400,
-                    detail=(
-                        f"Vault '{label}' is not attached to this template. "
-                        "Refresh the page and choose an available vault."
-                    ),
-                )
-            selected_labels.add(label)
+    selected_labels: set[str] = set()
+    for raw in request.selected_vaults or []:
+        label = str(raw or "default").strip().lower() or "default"
+        if label not in available and label != new_label:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"Vault '{label}' is not attached to this template. "
+                    "Refresh the page and choose an available vault."
+                ),
+            )
+        selected_labels.add(label)
 
-    base_vaults = original_vaults
-    if selected_labels is not None:
-        base_vaults = [
-            dict(item)
-            for item in original_vaults
-            if _vault_label(item) in selected_labels
-        ]
-
-    key_id: int | None = None
+    active_vaults = [
+        dict(item)
+        for item in original_vaults
+        if _vault_label(item) in selected_labels
+    ]
+    catalog_vaults = [dict(item) for item in original_vaults]
     created_credential: dict[str, Any] | None = None
+
     if request.vault is not None:
         key_id, created_credential = _resolve_vault_key(
             client, project_id, template, request.vault, keys
         )
-
-    updated_vaults = [dict(item) for item in base_vaults]
-    if request.vault is not None:
         assert key_id is not None
         stored_name, label = _normalise_vault_name(request.vault.name)
-        new_entry: dict[str, Any] = {
+        entry = {
             "name": stored_name,
             "type": "password",
             "vault_key_id": key_id,
             "script": None,
         }
-        existing_index = next(
-            (
-                index
-                for index, item in enumerate(updated_vaults)
-                if _vault_label(item) == label
-            ),
-            None,
+        original = available.get(label)
+        catalog_vaults = _upsert_vault_entry(
+            catalog_vaults, dict(entry), label, original
         )
-        if existing_index is not None:
-            existing = updated_vaults[existing_index]
-            if existing.get("id") is not None:
-                new_entry["id"] = existing["id"]
-            updated_vaults[existing_index] = new_entry
-        else:
-            original = available.get(label)
-            if original is not None and original.get("id") is not None:
-                new_entry["id"] = original["id"]
-            updated_vaults.append(new_entry)
+        active_vaults = _upsert_vault_entry(
+            active_vaults, dict(entry), label, original
+        )
 
-    original_labels = [_vault_label(item) for item in original_vaults]
-    final_labels = [_vault_label(item) for item in updated_vaults]
-    changed = final_labels != original_labels or request.vault is not None
-    if changed:
-        payload = dict(template)
-        payload["vaults"] = updated_vaults
-        try:
-            client.update_template(project_id, template["id"], payload)
-        except Exception:
-            if created_credential is not None:
-                try:
-                    client.delete_key(project_id, created_credential["id"])
-                except Exception:
-                    pass
-            raise
-        template["vaults"] = updated_vaults
-
-    return _public_vaults(updated_vaults, keys), created_credential
+    return {
+        "original": original_vaults,
+        "active": active_vaults,
+        "catalog": catalog_vaults,
+        "created_credential": created_credential,
+    }
 
 
 def _build_inventory_payload(
@@ -977,9 +1017,11 @@ def create_run(request: RunInput) -> dict[str, Any]:
         run_params["debug"] = True
         run_params["debug_level"] = debug_level
 
-    public_vaults, created_vault_credential = _apply_run_vaults(
-        client, project_id, template, request, keys
-    )
+    vault_plan = _plan_run_vaults(client, project_id, template, request, keys)
+    active_vaults = vault_plan["active"]
+    catalog_vaults = vault_plan["catalog"]
+    original_vaults = vault_plan["original"]
+    created_vault_credential = vault_plan["created_credential"]
 
     task_payload: dict[str, Any] = {"template_id": template["id"]}
     if inventory_id is not None:
@@ -987,7 +1029,43 @@ def create_run(request: RunInput) -> dict[str, Any]:
     if run_params:
         task_payload["params"] = run_params
 
-    task = client.create_task(project_id, task_payload)
+    with _vault_write_lock:
+        active_written = False
+        if _vault_signature(active_vaults) != _vault_signature(original_vaults):
+            payload = dict(template)
+            payload["vaults"] = _vaults_for_update(active_vaults)
+            try:
+                client.update_template(project_id, template["id"], payload)
+            except Exception:
+                if created_vault_credential is not None:
+                    try:
+                        client.delete_key(project_id, created_vault_credential["id"])
+                    except Exception:
+                        pass
+                raise
+            active_written = True
+            template["vaults"] = active_vaults
+
+        try:
+            task = client.create_task(project_id, task_payload)
+        finally:
+            if active_written and _vault_signature(catalog_vaults) != _vault_signature(
+                active_vaults
+            ):
+                restore_payload = dict(template)
+                restore_payload["vaults"] = _vaults_for_update(catalog_vaults)
+                try:
+                    client.update_template(project_id, template["id"], restore_payload)
+                    template["vaults"] = catalog_vaults
+                except Exception as exc:
+                    logger.warning(
+                        "Could not restore vault catalog for template %s: %s",
+                        template["id"],
+                        exc,
+                    )
+
+    public_vaults = _public_vaults(active_vaults, keys)
+    public_template_vaults = _public_vaults(catalog_vaults, keys)
     effective_limit = limit_items if limit_items else template_limit
     return {
         "task_id": task["id"],
@@ -999,6 +1077,7 @@ def create_run(request: RunInput) -> dict[str, Any]:
         "credential": key_label,
         "sudo": sudo_label,
         "vaults": public_vaults,
+        "template_vaults": public_template_vaults,
         "created_vault_credential": created_vault_credential,
         "options": {
             "limit": effective_limit,

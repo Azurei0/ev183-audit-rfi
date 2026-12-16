@@ -263,12 +263,15 @@
                 </summary>
                 <div class="disclosure-body">
                     <p class="hint intro-hint">
-                        Ansible Vault decrypts encrypted variables or files in a playbook.
-                        Choose which saved vaults this task should use, or create a new vault.
-                        Semaphore has no task-level vault field, so Run now syncs the selected
-                        vaults onto this template before starting the task; future runs of the
-                        template see the same vault set.
+                        Ansible Vault is opt-in and off by default. Tick
+                        <strong>Use Ansible Vault for this task</strong> to choose saved vaults
+                        or create a new one. Run now applies the chosen vaults only to this task
+                        and restores the template&rsquo;s saved vault catalog afterward.
                     </p>
+                    <label class="check vault-opt-in">
+                        <input id="vault-opt-in" type="checkbox" />
+                        <span>Use Ansible Vault for this task</span>
+                    </label>
 
                     <fieldset class="group">
                         <legend>Vaults for this task</legend>

@@ -20,6 +20,7 @@ const els = {
     runNote: document.getElementById("run-note"),
     customize: document.getElementById("customize"),
     vaultDetails: document.getElementById("vault-options"),
+    vaultOptIn: document.getElementById("vault-opt-in"),
     vaultName: document.getElementById("vault-name"),
     vaultCredentialSelect: document.getElementById("vault-credential-select"),
     vaultKeyOptions: document.getElementById("vault-key-options"),
@@ -134,6 +135,7 @@ let pollTimer = null;
 let lastOutput = "";
 let runInfo = null;
 let loadedOnce = false;
+let vaultOptInEnabled = false;
 let selectedVaultTemplateId = null;
 let selectedVaultNames = new Set();
 
@@ -184,7 +186,7 @@ function ensureVaultSelection(template) {
     }
     if (selectedVaultTemplateId !== template.id) {
         selectedVaultTemplateId = template.id;
-        selectedVaultNames = new Set(labels);
+        selectedVaultNames = new Set();
     } else {
         for (const label of Array.from(selectedVaultNames)) {
             if (!labels.has(label)) selectedVaultNames.delete(label);
@@ -193,7 +195,22 @@ function ensureVaultSelection(template) {
     return selectedVaultNames;
 }
 
+function enableVaultOptIn(selectAll = false) {
+    const template = selectedTemplate();
+    vaultOptInEnabled = true;
+    if (els.vaultOptIn) els.vaultOptIn.checked = true;
+    if (selectAll) {
+        selectedVaultNames = new Set(
+            (template && Array.isArray(template.vaults) ? template.vaults : []).map(
+                (vault) => vaultIdLabel(vault.name || "default")
+            )
+        );
+    }
+}
+
 function resetVaultSelection() {
+    vaultOptInEnabled = false;
+    if (els.vaultOptIn) els.vaultOptIn.checked = false;
     selectedVaultTemplateId = null;
     selectedVaultNames = new Set();
 }
@@ -280,14 +297,19 @@ function renderTemplateVaults() {
         label.className = "vault-check";
         const checkbox = document.createElement("input");
         checkbox.type = "checkbox";
-        checkbox.checked = selection.has(labelName);
+        checkbox.checked = vaultOptInEnabled && selection.has(labelName);
         checkbox.disabled = !isAnsible || taskRunning;
         checkbox.dataset.vaultName = labelName;
         checkbox.addEventListener("change", () => {
             if (checkbox.checked) {
-                selection.add(labelName);
+                if (!vaultOptInEnabled) {
+                    vaultOptInEnabled = true;
+                    if (els.vaultOptIn) els.vaultOptIn.checked = true;
+                    selectedVaultNames = new Set();
+                }
+                selectedVaultNames.add(labelName);
             } else {
-                selection.delete(labelName);
+                selectedVaultNames.delete(labelName);
             }
             setVaultStatus("");
             renderVaultHint();
@@ -318,6 +340,11 @@ function renderVaultHint() {
     }
     if ((template.app || "ansible") !== "ansible") {
         els.vaultHint.textContent = "Ansible Vault is available for Ansible templates only.";
+        return;
+    }
+    if (!vaultOptInEnabled) {
+        els.vaultHint.textContent =
+            "Ansible Vault is off for this task (opt-in). Tick “Use Ansible Vault for this task” or click + New vault to opt in.";
         return;
     }
     const templateVaults = Array.isArray(template.vaults) ? template.vaults : [];
@@ -358,6 +385,8 @@ function updateVaultUi() {
     const isNew = selection.mode === "new";
     const active = selection.mode !== "none";
     const locked = taskRunning;
+    els.vaultOptIn.checked = vaultOptInEnabled;
+    els.vaultOptIn.disabled = !isAnsible || locked;
     els.vaultCredentialSelect.disabled = !isAnsible || locked;
     els.vaultName.disabled = !isAnsible || !active || locked;
     els.newVaultKeyBox.classList.toggle("hidden", !isNew);
@@ -379,6 +408,7 @@ function startNewVault() {
         return;
     }
     els.vaultDetails.open = true;
+    if (!vaultOptInEnabled) enableVaultOptIn(true);
     els.vaultCredentialSelect.value = "new";
     clearError();
     setVaultStatus("");
@@ -486,6 +516,11 @@ async function saveVault() {
         });
         const data = await parseJson(response);
         if (!response.ok) throw new Error(errorMessage(data, response));
+        if (!vaultOptInEnabled) {
+            vaultOptInEnabled = true;
+            els.vaultOptIn.checked = true;
+            selectedVaultNames = new Set();
+        }
         applyVaultResult(data, template, draft.vault.name);
         resetVaultForm();
         setVaultStatus(
@@ -869,11 +904,13 @@ function renderRunPlan() {
 
     const templateVaults = Array.isArray(template.vaults) ? template.vaults : [];
     const selectedVaultLabels = ensureVaultSelection(template);
-    const selectedTemplateVaults = templateVaults.filter((vault) =>
-        selectedVaultLabels.has(vaultIdLabel(vault.name || "default"))
-    );
+    const selectedTemplateVaults = vaultOptInEnabled
+        ? templateVaults.filter((vault) =>
+              selectedVaultLabels.has(vaultIdLabel(vault.name || "default"))
+          )
+        : [];
     const vaultParts = selectedTemplateVaults.map(vaultLabel);
-    const pendingVault = vaultDraftLabel();
+    const pendingVault = vaultOptInEnabled ? vaultDraftLabel() : "";
     if (pendingVault) {
         const pendingId = vaultIdLabel(els.vaultName.value);
         const existingIndex = selectedTemplateVaults.findIndex(
@@ -921,7 +958,8 @@ function renderRunPlan() {
         selection.mode !== "inventory" ||
         sudoSel.mode !== "inventory" ||
         vaultSelection().mode !== "none" ||
-        selectedTemplateVaults.length !== templateVaults.length ||
+        (vaultOptInEnabled &&
+            selectedTemplateVaults.length !== templateVaults.length) ||
         userLimit.length > 0 ||
         debugLevel > 0;
     if (usingCustomSelections) {
@@ -1542,14 +1580,14 @@ async function startRun() {
         return;
     }
 
-    const vaultResult = vaultDraft();
+    const vaultResult = vaultOptInEnabled ? vaultDraft() : { vault: null };
     if (vaultResult.error) {
         els.vaultDetails.open = true;
         showError(vaultResult.error);
         if (vaultResult.focus) vaultResult.focus.focus();
         return;
     }
-    const vault = vaultResult.vault;
+    const vault = vaultOptInEnabled ? vaultResult.vault : null;
     if (vault && (template.app || "ansible") !== "ansible") {
         els.vaultDetails.open = true;
         showError("Ansible Vault can only be used with Ansible templates.");
@@ -1557,9 +1595,11 @@ async function startRun() {
     }
     const templateVaults = Array.isArray(template.vaults) ? template.vaults : [];
     const selectedVaultLabels = ensureVaultSelection(template);
-    const selectedTemplateVaultNames = templateVaults
-        .map((item) => vaultIdLabel(item.name || "default"))
-        .filter((label) => selectedVaultLabels.has(label));
+    const selectedTemplateVaultNames = vaultOptInEnabled
+        ? templateVaults
+              .map((item) => vaultIdLabel(item.name || "default"))
+              .filter((label) => selectedVaultLabels.has(label))
+        : [];
 
     const needsInventoryOverride =
         inventoryMode === "custom" ||
@@ -1635,15 +1675,19 @@ async function startRun() {
         const data = await parseJson(response);
         if (!response.ok) throw new Error(errorMessage(data, response));
 
-        if (Array.isArray(data.vaults)) {
+        if (Array.isArray(data.template_vaults)) {
+            template.vaults = data.template_vaults;
+        } else if (Array.isArray(data.vaults)) {
             template.vaults = data.vaults;
         }
         selectedVaultTemplateId = template.id;
-        selectedVaultNames = new Set(
-            (template.vaults || []).map((vaultItem) =>
-                vaultIdLabel(vaultItem.name || "default")
-            )
-        );
+        selectedVaultNames = vaultOptInEnabled
+            ? new Set(
+                  (data.vaults || []).map((vaultItem) =>
+                      vaultIdLabel(vaultItem.name || "default")
+                  )
+              )
+            : new Set();
         registerVaultCredential(data.created_vault_credential);
         resetVaultForm();
         renderTemplateMeta();
@@ -1664,11 +1708,7 @@ async function startRun() {
                       : "custom server list"),
             credential: data.credential || "saved login",
             sudo: data.sudo || "no sudo password",
-            vaults: Array.isArray(data.vaults)
-                ? data.vaults
-                : Array.isArray(template.vaults)
-                  ? template.vaults
-                  : [],
+            vaults: Array.isArray(data.vaults) ? data.vaults : [],
             options: data.options || {
                 limit: limitItems.length ? limitItems : templateLimitValues(template),
                 debug_level: debugLevel,
@@ -1835,7 +1875,25 @@ els.existingInventorySelect.addEventListener("change", () => {
 });
 els.credentialSelect.addEventListener("change", updateCredentialUi);
 els.sudoSelect.addEventListener("change", updateSudoUi);
-els.vaultCredentialSelect.addEventListener("change", updateVaultUi);
+els.vaultCredentialSelect.addEventListener("change", () => {
+    if (vaultSelection().mode !== "none" && !vaultOptInEnabled) {
+        enableVaultOptIn(true);
+    }
+    updateVaultUi();
+});
+els.vaultOptIn.addEventListener("change", () => {
+    if (els.vaultOptIn.checked) {
+        enableVaultOptIn(true);
+    } else {
+        vaultOptInEnabled = false;
+        selectedVaultNames = new Set();
+        els.vaultCredentialSelect.value = "none";
+        els.vaultName.value = "";
+        setVaultStatus("");
+    }
+    clearError();
+    updateVaultUi();
+});
 els.newVaultBtn.addEventListener("click", startNewVault);
 els.vaultName.addEventListener("input", () => {
     setVaultStatus("");
