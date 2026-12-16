@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import logging
 import os
+import re
+import tempfile
 import threading
 import time
 from datetime import datetime
@@ -17,6 +19,13 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+from .ansible_vault import (
+    VaultError,
+    decrypt_vault_text,
+    encrypt_vault_text,
+    is_vault_data,
+    vault_id_from_header,
+)
 from .semaphore_client import SemaphoreClient, SemaphoreError
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -35,6 +44,11 @@ SEMAPHORE_VERIFY_SSL = os.getenv("SEMAPHORE_VERIFY_SSL", "1").strip().lower() no
     "no",
 }
 STATIC_DIR = Path(__file__).parent / "static"
+_ANSIBLE_REPO_DIR = Path(os.getenv("ANSIBLE_REPO_DIR", "ansible"))
+if not _ANSIBLE_REPO_DIR.is_absolute():
+    _ANSIBLE_REPO_DIR = ROOT / _ANSIBLE_REPO_DIR
+ANSIBLE_REPO_DIR = _ANSIBLE_REPO_DIR.resolve()
+VAULT_ID_RE = re.compile(r"^[a-z0-9_.-]+$")
 
 FINISHED_STATUSES = {"success", "error", "stopped", "rejected"}
 logger = logging.getLogger(__name__)
@@ -114,6 +128,19 @@ class VaultCreateInput(BaseModel):
     project_id: int | None = None
     template_id: int
     vault: VaultInput
+
+
+class VaultFileReadInput(BaseModel):
+    path: str
+    password: str
+
+
+class VaultFileWriteInput(BaseModel):
+    path: str
+    password: str
+    content: str
+    vault_id: str = ""
+    overwrite: bool = False
 
 
 class RunInput(BaseModel):
@@ -287,6 +314,7 @@ def state(project_id: int | None = None) -> dict[str, Any]:
             }
             for repository in repositories
         ],
+        "vault_files": _list_vault_files(),
     }
 
 
@@ -1083,6 +1111,216 @@ def create_run(request: RunInput) -> dict[str, Any]:
             "limit": effective_limit,
             "debug_level": debug_level if allow_debug else 0,
         },
+    }
+
+
+def _resolve_vault_file_path(value: str) -> tuple[str, Path]:
+    raw = value.strip().replace("\\", "/")
+    if not raw:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "Enter a file path relative to the repository "
+                "(for example vault-demo-secrets.yml)."
+            ),
+        )
+    relative = Path(raw)
+    if relative.is_absolute() or ".." in relative.parts:
+        raise HTTPException(
+            status_code=400,
+            detail="Vault file path must be relative to the repository and cannot contain '..'.",
+        )
+    if relative.suffix.lower() not in {".yml", ".yaml", ".vault"}:
+        raise HTTPException(
+            status_code=400,
+            detail="Vault file path must end in .yml, .yaml or .vault.",
+        )
+    target = (ANSIBLE_REPO_DIR / relative).resolve()
+    try:
+        target.relative_to(ANSIBLE_REPO_DIR)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=400,
+            detail="Vault file path must stay inside the configured repository directory.",
+        ) from exc
+    return target.relative_to(ANSIBLE_REPO_DIR).as_posix(), target
+
+
+def _normalise_file_vault_id(value: str) -> tuple[str | None, str]:
+    label = value.strip().lower() or "default"
+    if label == "default":
+        return None, "default"
+    if not VAULT_ID_RE.match(label):
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "Vault ID can contain only letters, numbers, dots, "
+                "underscores and hyphens."
+            ),
+        )
+    return label, label
+
+
+def _list_vault_files() -> list[dict[str, str]]:
+    root = ANSIBLE_REPO_DIR
+    if not root.is_dir():
+        return []
+    files: list[dict[str, str]] = []
+    for path in root.rglob("*"):
+        try:
+            if not path.is_file():
+                continue
+            if path.suffix.lower() not in {".yml", ".yaml", ".vault"}:
+                continue
+            with path.open("rb") as handle:
+                first_line = handle.readline(512)
+        except OSError:
+            continue
+        if not first_line.startswith(b"$ANSIBLE_VAULT"):
+            continue
+        try:
+            relative = path.resolve().relative_to(root).as_posix()
+        except ValueError:
+            continue
+        files.append(
+            {
+                "path": relative,
+                "vault_id": vault_id_from_header(first_line),
+            }
+        )
+    files.sort(key=lambda item: item["path"].lower())
+    return files
+
+
+@app.get("/api/vault-files")
+def list_vault_files() -> dict[str, Any]:
+    return {"files": _list_vault_files()}
+
+
+@app.post("/api/vault-files/read")
+def read_vault_file(request: VaultFileReadInput) -> dict[str, Any]:
+    relative, target = _resolve_vault_file_path(request.path)
+    if not target.is_file():
+        raise HTTPException(
+            status_code=404,
+            detail=f"Vault file '{relative}' was not found in the repository.",
+        )
+    try:
+        raw = target.read_bytes()
+    except OSError as exc:
+        raise HTTPException(
+            status_code=400, detail=f"Could not read {relative}: {exc}"
+        ) from exc
+    if not is_vault_data(raw):
+        raise HTTPException(
+            status_code=400,
+            detail=f"{relative} is not an Ansible Vault encrypted file.",
+        )
+    if not request.password:
+        raise HTTPException(
+            status_code=400,
+            detail="A vault password is required to decrypt the file.",
+        )
+    try:
+        content = decrypt_vault_text(raw, request.password)
+    except VaultError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {
+        "path": relative,
+        "vault_id": vault_id_from_header(raw),
+        "content": content,
+    }
+
+
+@app.post("/api/vault-files/write")
+def write_vault_file(request: VaultFileWriteInput) -> dict[str, Any]:
+    relative, target = _resolve_vault_file_path(request.path)
+    stored_vault_id, vault_id_label = _normalise_file_vault_id(request.vault_id)
+    if not request.password:
+        raise HTTPException(
+            status_code=400,
+            detail="A vault password is required to encrypt the file.",
+        )
+    if not request.content.strip():
+        raise HTTPException(
+            status_code=400,
+            detail="Vault file content is empty.",
+        )
+    if len(request.content.encode("utf-8")) > 1_000_000:
+        raise HTTPException(
+            status_code=400,
+            detail="Vault file content is too large (limit 1 MB).",
+        )
+
+    exists = target.exists()
+    if exists:
+        if not target.is_file():
+            raise HTTPException(
+                status_code=400, detail=f"Path '{relative}' is not a file."
+            )
+        try:
+            existing_plain = target.read_bytes()
+        except OSError as exc:
+            raise HTTPException(
+                status_code=400, detail=f"Could not read {relative}: {exc}"
+            ) from exc
+        if not is_vault_data(existing_plain):
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"A non-vault file already exists at '{relative}'. "
+                    "Choose another path."
+                ),
+            )
+        if not request.overwrite:
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    f"Vault file '{relative}' already exists. Select it from the "
+                    "list to edit, or choose a new path."
+                ),
+            )
+    elif request.overwrite:
+        raise HTTPException(
+            status_code=404,
+            detail=(
+                f"Vault file '{relative}' no longer exists. Refresh the file "
+                "list or create it as a new file."
+            ),
+        )
+
+    try:
+        encrypted = encrypt_vault_text(
+            request.content, request.password, stored_vault_id
+        )
+    except VaultError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        fd, temp_name = tempfile.mkstemp(
+            dir=str(target.parent), prefix=".vault-", suffix=".tmp"
+        )
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+                handle.write(encrypted)
+            os.replace(temp_name, target)
+        except Exception:
+            try:
+                if os.path.exists(temp_name):
+                    os.unlink(temp_name)
+            except OSError:
+                pass
+            raise
+    except OSError as exc:
+        raise HTTPException(
+            status_code=400, detail=f"Could not write {relative}: {exc}"
+        ) from exc
+
+    return {
+        "path": relative,
+        "vault_id": vault_id_label,
+        "files": _list_vault_files(),
     }
 
 

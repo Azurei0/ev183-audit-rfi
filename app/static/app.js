@@ -31,6 +31,16 @@ const els = {
     saveVaultBtn: document.getElementById("save-vault-btn"),
     vaultHint: document.getElementById("vault-hint"),
     vaultStatus: document.getElementById("vault-status"),
+    vaultFileSelect: document.getElementById("vault-file-select"),
+    vaultFileId: document.getElementById("vault-file-id"),
+    vaultFilePath: document.getElementById("vault-file-path"),
+    vaultFilePassword: document.getElementById("vault-file-password"),
+    loadVaultFileBtn: document.getElementById("load-vault-file-btn"),
+    saveVaultFileBtn: document.getElementById("save-vault-file-btn"),
+    newVaultFileBtn: document.getElementById("new-vault-file-btn"),
+    vaultFileContent: document.getElementById("vault-file-content"),
+    vaultFileHint: document.getElementById("vault-file-hint"),
+    vaultFileStatus: document.getElementById("vault-file-status"),
     templateVaultList: document.getElementById("template-vault-list"),
     templateVaultEmpty: document.getElementById("template-vault-empty"),
     runOptionsDetails: document.getElementById("run-options"),
@@ -88,6 +98,7 @@ const state = {
     inventories: [],
     keys: [],
     repositories: [],
+    vaultFiles: [],
     semaphoreUrl: "",
 };
 
@@ -138,6 +149,7 @@ let loadedOnce = false;
 let vaultOptInEnabled = false;
 let selectedVaultTemplateId = null;
 let selectedVaultNames = new Set();
+let vaultFileEditing = { mode: "new", loadedPath: null };
 
 function selectedTemplate() {
     const id = Number(els.templateSelect.value);
@@ -398,6 +410,178 @@ function updateVaultUi() {
     renderVaultHint();
     renderTemplateVaults();
     renderRunPlan();
+    updateVaultFileUi();
+}
+
+function setVaultFileStatus(message) {
+    els.vaultFileStatus.textContent = message || "";
+    els.vaultFileStatus.classList.toggle("hidden", !message);
+}
+
+function populateVaultFiles() {
+    const previous = els.vaultFileSelect.value || "__new__";
+    els.vaultFileSelect.replaceChildren();
+    els.vaultFileSelect.append(new Option("+ New vault file", "__new__"));
+    (state.vaultFiles || []).forEach((file) => {
+        const vaultId = file.vault_id || "default";
+        els.vaultFileSelect.append(
+            new Option(`${file.path} (vault ID: ${vaultId})`, file.path)
+        );
+    });
+    const options = Array.from(els.vaultFileSelect.options).map(
+        (option) => option.value
+    );
+    if (options.includes(previous)) {
+        els.vaultFileSelect.value = previous;
+    } else {
+        els.vaultFileSelect.value = "__new__";
+        if (vaultFileEditing.mode !== "new") {
+            vaultFileEditing = { mode: "new", loadedPath: null };
+        }
+    }
+}
+
+function updateVaultFileUi() {
+    const locked = taskRunning;
+    const isExisting = vaultFileEditing.mode !== "new";
+    const hasSelectedExisting =
+        isExisting &&
+        els.vaultFileSelect.value &&
+        els.vaultFileSelect.value !== "__new__";
+    els.vaultFileSelect.disabled = locked;
+    els.vaultFileId.disabled = locked;
+    els.vaultFilePath.disabled = locked || isExisting;
+    els.vaultFilePath.readOnly = isExisting;
+    els.vaultFilePassword.disabled = locked;
+    els.vaultFileContent.disabled = locked;
+    els.loadVaultFileBtn.disabled = locked || !hasSelectedExisting;
+    els.saveVaultFileBtn.disabled =
+        locked || vaultFileEditing.mode === "existing-unloaded";
+    els.newVaultFileBtn.disabled = locked;
+    if (vaultFileEditing.mode === "new") {
+        els.vaultFileHint.textContent =
+            "Enter a new path (relative to the repository), vault ID, password and YAML content, then click Save encrypted file. The plaintext is encrypted before it is written.";
+    } else if (vaultFileEditing.mode === "existing-unloaded") {
+        els.vaultFileHint.textContent =
+            "Enter the vault password and click Load / Decrypt to view and edit this file's content.";
+    } else {
+        els.vaultFileHint.textContent =
+            "File decrypted in the editor. Change the YAML or vault ID, then click Save encrypted file to re-encrypt and overwrite it.";
+    }
+}
+
+function startNewVaultFile() {
+    els.vaultFileSelect.value = "__new__";
+    els.vaultFilePath.value = "";
+    els.vaultFileId.value = "";
+    els.vaultFileContent.value = "";
+    vaultFileEditing = { mode: "new", loadedPath: null };
+    setVaultFileStatus("");
+    clearError();
+    updateVaultFileUi();
+    els.vaultFilePath.focus();
+}
+
+async function loadVaultFile() {
+    if (taskRunning) return;
+    const path = els.vaultFileSelect.value;
+    if (!path || path === "__new__") {
+        showError("Select an existing vault file first, or use + New file.");
+        return;
+    }
+    const password = els.vaultFilePassword.value;
+    if (!password) {
+        showError("Enter the vault password to decrypt the file.");
+        els.vaultFilePassword.focus();
+        return;
+    }
+    clearError();
+    setVaultFileStatus("");
+    els.loadVaultFileBtn.disabled = true;
+    try {
+        const response = await fetch("/api/vault-files/read", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ path, password }),
+        });
+        const data = await parseJson(response);
+        if (!response.ok) throw new Error(errorMessage(data, response));
+        els.vaultFilePath.value = data.path;
+        els.vaultFileId.value =
+            data.vault_id && data.vault_id !== "default" ? data.vault_id : "";
+        els.vaultFileContent.value = data.content;
+        vaultFileEditing = { mode: "existing-loaded", loadedPath: data.path };
+        setVaultFileStatus(
+            `Loaded and decrypted ${data.path}. Edit the content, then click Save encrypted file.`
+        );
+    } catch (error) {
+        els.vaultDetails.open = true;
+        showError(`Could not open the vault file.\n\n${error.message}`);
+    } finally {
+        updateVaultFileUi();
+    }
+}
+
+async function saveVaultFile() {
+    if (taskRunning) return;
+    const path = els.vaultFilePath.value.trim();
+    if (!path) {
+        showError(
+            "Enter a vault file path relative to the repository (for example vault-demo-secrets.yml)."
+        );
+        els.vaultFilePath.focus();
+        return;
+    }
+    const password = els.vaultFilePassword.value;
+    if (!password) {
+        showError("Enter the vault password to encrypt the file.");
+        els.vaultFilePassword.focus();
+        return;
+    }
+    const content = els.vaultFileContent.value;
+    if (!content.trim()) {
+        showError("Enter the YAML content to encrypt.");
+        els.vaultFileContent.focus();
+        return;
+    }
+    const overwrite =
+        vaultFileEditing.mode === "existing-loaded" &&
+        vaultFileEditing.loadedPath === path;
+    clearError();
+    setVaultFileStatus("");
+    els.saveVaultFileBtn.disabled = true;
+    els.saveVaultFileBtn.textContent = "Encrypting...";
+    try {
+        const response = await fetch("/api/vault-files/write", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+                path,
+                vault_id: els.vaultFileId.value.trim(),
+                password,
+                content,
+                overwrite,
+            }),
+        });
+        const data = await parseJson(response);
+        if (!response.ok) throw new Error(errorMessage(data, response));
+        state.vaultFiles = data.files || [];
+        populateVaultFiles();
+        els.vaultFileSelect.value = data.path;
+        els.vaultFilePath.value = data.path;
+        els.vaultFileId.value =
+            data.vault_id && data.vault_id !== "default" ? data.vault_id : "";
+        vaultFileEditing = { mode: "existing-loaded", loadedPath: data.path };
+        setVaultFileStatus(
+            `Saved encrypted vault file ${data.path} (vault ID: ${data.vault_id}).`
+        );
+    } catch (error) {
+        els.vaultDetails.open = true;
+        showError(`Could not save the vault file.\n\n${error.message}`);
+    } finally {
+        els.saveVaultFileBtn.textContent = "Save encrypted file";
+        updateVaultFileUi();
+    }
 }
 
 function startNewVault() {
@@ -1783,6 +1967,7 @@ async function loadState(projectId = state.projectId, allowFallback = true) {
         state.inventories = data.inventories || [];
         state.keys = data.keys || [];
         state.repositories = data.repositories || [];
+        state.vaultFiles = data.vault_files || [];
         state.semaphoreUrl = data.semaphore_url || "";
         state.templates.sort((a, b) => a.name.localeCompare(b.name));
 
@@ -1797,6 +1982,8 @@ async function loadState(projectId = state.projectId, allowFallback = true) {
         populateTemplates();
         populateExistingInventories(projectChanged || !loadedOnce);
         populateKeys();
+        populateVaultFiles();
+        updateVaultFileUi();
         renderSelectedTemplate(!loadedOnce);
         loadedOnce = true;
         localStorage.setItem(PROJECT_STORAGE_KEY, String(state.projectId));
@@ -1895,6 +2082,36 @@ els.vaultOptIn.addEventListener("change", () => {
     updateVaultUi();
 });
 els.newVaultBtn.addEventListener("click", startNewVault);
+els.vaultFileSelect.addEventListener("change", () => {
+    const value = els.vaultFileSelect.value;
+    clearError();
+    setVaultFileStatus("");
+    if (!value || value === "__new__") {
+        startNewVaultFile();
+        return;
+    }
+    const file = (state.vaultFiles || []).find((item) => item.path === value);
+    els.vaultFilePath.value = value;
+    els.vaultFileId.value =
+        file && file.vault_id && file.vault_id !== "default" ? file.vault_id : "";
+    els.vaultFileContent.value = "";
+    vaultFileEditing = { mode: "existing-unloaded", loadedPath: null };
+    updateVaultFileUi();
+    els.vaultFilePassword.focus();
+});
+els.newVaultFileBtn.addEventListener("click", startNewVaultFile);
+els.loadVaultFileBtn.addEventListener("click", loadVaultFile);
+els.saveVaultFileBtn.addEventListener("click", saveVaultFile);
+els.vaultFilePath.addEventListener("input", () => {
+    if (vaultFileEditing.mode !== "new") {
+        vaultFileEditing = { mode: "new", loadedPath: null };
+        updateVaultFileUi();
+    }
+    setVaultFileStatus("");
+});
+els.vaultFileId.addEventListener("input", () => setVaultFileStatus(""));
+els.vaultFilePassword.addEventListener("input", () => setVaultFileStatus(""));
+els.vaultFileContent.addEventListener("input", () => setVaultFileStatus(""));
 els.vaultName.addEventListener("input", () => {
     setVaultStatus("");
     renderRunPlan();

@@ -335,6 +335,58 @@
                         </p>
                         <p id="vault-status" class="hint vault-status hidden" role="status"></p>
                     </fieldset>
+
+                    <fieldset class="group" id="vault-file-group">
+                        <legend>Vault file in repository</legend>
+                        <p class="hint">
+                            Create or edit an Ansible-Vault-encrypted YAML file in the mounted
+                            repository (<code>ANSIBLE_REPO_DIR</code>, <code>./ansible</code> here).
+                            Use the same vault password and vault ID as the template vault catalog
+                            entry. Plaintext is encrypted before the file is written.
+                        </p>
+                        <div class="two-col">
+                            <label class="field">
+                                <span class="label">Vault file</span>
+                                <select id="vault-file-select"></select>
+                            </label>
+                            <label class="field">
+                                <span class="label">Vault ID <span class="muted">default if blank</span></span>
+                                <input id="vault-file-id" type="text" autocomplete="off"
+                                    spellcheck="false" placeholder="default" />
+                            </label>
+                        </div>
+                        <label class="field">
+                            <span class="label">File path <span class="muted">relative to repository</span></span>
+                            <input id="vault-file-path" type="text" autocomplete="off"
+                                spellcheck="false" placeholder="vault-demo-secrets.yml" />
+                        </label>
+                        <label class="field">
+                            <span class="label">Vault password <span class="required">required</span></span>
+                            <input id="vault-file-password" type="password"
+                                autocomplete="new-password" />
+                        </label>
+                        <div class="inline-actions">
+                            <button id="load-vault-file-btn" class="ghost-btn" type="button" disabled>
+                                Load / Decrypt
+                            </button>
+                            <button id="save-vault-file-btn" class="ghost-btn" type="button">
+                                Save encrypted file
+                            </button>
+                            <button id="new-vault-file-btn" class="ghost-btn" type="button">
+                                + New file
+                            </button>
+                        </div>
+                        <label class="field">
+                            <span class="label">File content <span class="muted">YAML plaintext</span></span>
+                            <textarea id="vault-file-content" rows="8" spellcheck="false"
+                                placeholder="ansible_become_password: ..."></textarea>
+                        </label>
+                        <p id="vault-file-hint" class="hint">
+                            Select an existing vault file and click <strong>Load / Decrypt</strong>,
+                            or click <strong>+ New file</strong> and enter a path and YAML content.
+                        </p>
+                        <p id="vault-file-status" class="hint vault-status hidden" role="status"></p>
+                    </fieldset>
                 </div>
             </details>
 

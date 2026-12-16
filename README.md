@@ -9,6 +9,7 @@ It covers the full workflow requested:
 - optionally use **custom managed-host credentials** — inherit the inventory key, use no credentials, pick an existing key, or create a new SSH key from the browser,
 - optionally choose a **sudo (become) credential** — inherit the inventory's sudo credential, use no sudo password, pick an existing password key, or create a new sudo password,
 - optionally opt in to **Ansible Vault** and create a **vault credential** — choose or create a login/password key, save vaults in the selected template's catalog, and enable the ones a task should use (vault is off by default),
+- create and edit **Ansible-Vault-encrypted YAML files** in the mounted local repository from the browser (decrypt to edit, re-encrypt on save),
 - optionally set an Ansible **host limit** and choose **debug verbosity** (`-v` to `-vvvvvv`) when the template allows those overrides,
 - start a task and **poll its output** until it finishes,
 - comes with a disposable **Docker Compose test environment**: Semaphore UI, two demo projects, demo Ansible templates (SSH and local/no-credentials), a small SSH target host, and an **Ubuntu 24.04 test VM** for your own playbooks.
@@ -206,7 +207,9 @@ Ansible Vault demo decrypted per-host sudo credentials for test-vm.
 
 If you press **Run now** without ticking the opt-in checkbox, no vault is attached to the task and the encrypted variables are not decrypted. The template's saved vault catalog remains available for a later opted-in run.
 
-This is the per-host sudo pattern: keep an encrypted variables file in the playbook repository, save the matching vault credential on the template, and enable it when a task needs it. The normal **Test VM: My playbook** template has no vault dependency. To view the encrypted file with the demo password:
+You can edit the encrypted file from the web UI too: under **Ansible Vault → Vault file in repository**, select `vault-demo-secrets.yml`, enter the vault password `vault-demo-pass`, click **Load / Decrypt**, edit the YAML, and click **Save encrypted file**. The plaintext exists only in the browser editor and request; the file on disk is re-encrypted with a fresh salt.
+
+This is the per-host sudo pattern: keep an encrypted variables file in the playbook repository, save the matching vault credential on the template, and enable it when a task needs it. The normal **Test VM: My playbook** template has no vault dependency. To view the encrypted file from the command line with the demo password:
 
 ```powershell
 docker compose exec semaphore ansible-vault view --vault-id demo@prompt /repos/ansible/vault-demo-secrets.yml
@@ -390,6 +393,11 @@ The UI is designed so someone who has never used Ansible can safely run a templa
    - To **create a vault**, click **+ New vault** (or choose **Create a new vault credential…** in the credential dropdown), enter a credential name and vault password, optionally enter a vault ID (leave blank for the default vault ID), then press **Create vault in Semaphore** or simply **Run now**. The backend creates a Semaphore `login_password` key, adds the vault to the template's saved catalog, and selects it for the task. Clicking **Create vault in Semaphore** while no credential is selected opens the new-vault form; creating/selecting a vault also opts in automatically.
    - You can reuse an existing password key, or choose a vault ID that already exists on the template to replace its catalog credential. Passwords are submitted to Semaphore and never returned to the browser.
    - Opted-in vaults are sent to Ansible as `--vault-id=<id>@prompt` and work with the selected existing inventory, a custom inventory, login/sudo overrides, limits and debug verbosity. The seeded **Demo: Ansible Vault (opt-in)** template has a saved `demo` vault so you can try this.
+   - *Vault file in repository* creates and edits **Ansible-Vault-encrypted files** under `ANSIBLE_REPO_DIR` (default `./ansible`, the mounted local demo repository):
+     - Choose **+ New vault file**, enter a path relative to the repository (for example `vaults/prod.yml`), a vault ID (blank = `default`), the vault password, and YAML content; press **Save encrypted file**. Parent folders are created automatically.
+     - Choose an existing encrypted file from the dropdown, enter the vault password, and press **Load / Decrypt** to put the decrypted YAML in the editor. Edit it and press **Save encrypted file** to re-encrypt and overwrite it with a fresh salt.
+     - Plaintext is never written to disk and passwords are not stored by the backend. The editor only writes `.yml`, `.yaml` or `.vault` files inside the configured repository directory, refuses path traversal, and will not overwrite a plaintext file. Editing an existing encrypted file requires loading it first; creating a duplicate path returns a conflict.
+     - This edits the local directory configured by `ANSIBLE_REPO_DIR`. For a Git-backed Semaphore repository, that directory is your local checkout: commit and push after saving to share the change with Semaphore. The vault ID and password in the file must match a template vault catalog entry when the task opts in.
 6. **Run options (optional)** — open **Run options** to control Ansible execution:
    - *Host limit*: hosts, groups or patterns separated by commas (passed as `--limit`). Enabled only when the template has **Allow override limit**; leave blank to use the template's default limit or all inventory hosts.
    - *Debug verbosity*: **Off** or levels 1–6, mapping to `-v`, `-vv`, … `-vvvvvv`. Level 4 is Semaphore's default when debug is enabled. Enabled only when the template has **Allow debug**.
@@ -467,8 +475,11 @@ Everything is project-scoped: the UI passes the selected project's id to `/api/s
 
 | Method | Path | Purpose |
 |---|---|---|
-| `GET` | `/api/state?project_id=2` | projects, selected project, templates (with vault metadata), inventories, keys, repositories |
+| `GET` | `/api/state?project_id=2` | projects, selected project, templates (with vault metadata), inventories, keys, repositories, repo vault files |
 | `POST` | `/api/vaults` | create an optional vault credential and attach/update a template vault |
+| `GET` | `/api/vault-files` | list encrypted vault files in `ANSIBLE_REPO_DIR` with their vault IDs |
+| `POST` | `/api/vault-files/read` | decrypt an encrypted vault file with a supplied password (`path`, `password`) |
+| `POST` | `/api/vault-files/write` | encrypt and create/overwrite a vault file (`path`, `password`, `content`, `vault_id`, `overwrite`) |
 | `POST` | `/api/runs` | reuse/create inventory and keys as needed, apply optional vault and limit/debug options, start a task (`project_id` in body) |
 | `GET` | `/api/runs/{task_id}?project_id=2` | status + output |
 | `POST` | `/api/runs/{task_id}/stop?project_id=2` | stop the task |
@@ -566,12 +577,35 @@ Use `"name": ""` for the default vault ID. To reuse an existing password key ins
 
 If both `selected_vaults` and `vault` are omitted, no vaults are active for the task. The active set is written to the template only while the task is queued and then the saved catalog is restored. Vault secrets are write-only through this UI: the API returns only vault ID, type and credential name metadata.
 
+To read and edit an encrypted file in the configured local repository:
+
+```bash
+# Decrypt with the file's vault password (returns path, vault_id, content)
+curl -s -X POST http://127.0.0.1:8000/api/vault-files/read \
+  -H "Content-Type: application/json" \
+  -d '{"path": "vault-demo-secrets.yml", "password": "vault-demo-pass"}'
+
+# Create or overwrite with encrypted content
+curl -s -X POST http://127.0.0.1:8000/api/vault-files/write \
+  -H "Content-Type: application/json" \
+  -d '{
+    "path": "vault-demo-secrets.yml",
+    "vault_id": "demo",
+    "password": "vault-demo-pass",
+    "content": "ansible_become_password: \"semaphore\"\nvault_demo_message: \"updated\"\n",
+    "overwrite": true
+  }'
+```
+
+The web backend implements the Ansible Vault 1.1/1.2 AES256 format (PBKDF2-HMAC-SHA256, AES-256-CTR, HMAC-SHA256) so the files are compatible with `ansible-vault` and the Semaphore container. `ANSIBLE_REPO_DIR` in `.env` points the editor at the local repository directory (default `ansible`); relative paths stay inside that directory and only `.yml`, `.yaml` and `.vault` files are allowed.
+
 ## Project layout
 
 ```text
 .
 ├── app/
-│   ├── main.py                  # FastAPI routes, inventory/key/vault orchestration
+│   ├── main.py                  # FastAPI routes, inventory/key/vault/file orchestration
+│   ├── ansible_vault.py         # Ansible Vault compatible file encryption/decryption
 │   ├── semaphore_client.py      # Semaphore REST client (login, tasks, output)
 │   ├── requirements.txt
 │   └── static/                  # single-page UI (HTML/CSS/JS)
