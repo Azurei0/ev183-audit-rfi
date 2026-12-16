@@ -192,7 +192,8 @@ def main() -> int:
                 "app": "ansible",
                 "task_params": {
                     "allow_override_inventory": True,
-                    "allow_override_limit": False,
+                    "allow_override_limit": True,
+                    "allow_debug": True,
                 },
             },
         )

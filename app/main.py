@@ -87,12 +87,30 @@ class InventoryInput(BaseModel):
     name: str = ""
 
 
+class RunOptionsInput(BaseModel):
+    limit: list[str] = Field(default_factory=list)
+    debug_level: int = 0
+
+
 class RunInput(BaseModel):
     template_id: int
     project_id: int | None = None
     inventory: InventoryInput = Field(default_factory=InventoryInput)
     credentials: CredentialsInput = Field(default_factory=CredentialsInput)
     sudo: SudoInput = Field(default_factory=SudoInput)
+    options: RunOptionsInput = Field(default_factory=RunOptionsInput)
+
+
+def _limit_list(value: Any) -> list[str]:
+    """Normalise Semaphore template task_params.limit to a list of strings."""
+
+    if value is None:
+        return []
+    if isinstance(value, str):
+        return [part.strip() for part in value.split(",") if part.strip()]
+    if isinstance(value, (list, tuple)):
+        return [str(item).strip() for item in value if str(item).strip()]
+    return []
 
 
 @app.exception_handler(SemaphoreError)
@@ -146,6 +164,11 @@ def state(project_id: int | None = None) -> dict[str, Any]:
                 "allow_override_inventory": bool(
                     task_params.get("allow_override_inventory")
                 ),
+                "allow_override_limit": bool(
+                    task_params.get("allow_override_limit")
+                ),
+                "allow_debug": bool(task_params.get("allow_debug")),
+                "limit": _limit_list(task_params.get("limit")),
                 "last_task": (
                     {
                         "id": last_task.get("id"),
@@ -443,6 +466,36 @@ def create_run(request: RunInput) -> dict[str, Any]:
     template = _find_template(client, project_id, request.template_id)
     stamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
+    task_params = template.get("task_params") or {}
+    allow_override_limit = bool(task_params.get("allow_override_limit"))
+    allow_debug = bool(task_params.get("allow_debug"))
+    template_limit = _limit_list(task_params.get("limit"))
+
+    limit_items = [str(item).strip() for item in request.options.limit if str(item).strip()]
+    debug_level = int(request.options.debug_level)
+
+    if limit_items and not allow_override_limit:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "This template does not allow overriding the host limit. "
+                "Enable 'Allow override limit' on the template in Semaphore."
+            ),
+        )
+    if debug_level < 0 or debug_level > 6:
+        raise HTTPException(
+            status_code=400,
+            detail="Debug verbosity must be between 0 (off) and 6 (-vvvvvv).",
+        )
+    if debug_level > 0 and not allow_debug:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "This template does not allow debug output. "
+                "Enable 'Allow debug' on the template in Semaphore."
+            ),
+        )
+
     template_inventory_id = template.get("inventory_id")
     template_inventory = None
     if template_inventory_id:
@@ -516,9 +569,7 @@ def create_run(request: RunInput) -> dict[str, Any]:
     needs_inventory_copy = (
         inventory_mode == "custom" or credential_override or sudo_override
     )
-    allow_override = bool(
-        (template.get("task_params") or {}).get("allow_override_inventory")
-    )
+    allow_override = bool(task_params.get("allow_override_inventory"))
 
     inventory_id = None
     inventory_name = base_inventory.get("name") if base_inventory else None
@@ -564,11 +615,21 @@ def create_run(request: RunInput) -> dict[str, Any]:
         inventory_id = inventory["id"]
         inventory_name = inventory.get("name")
 
+    run_params: dict[str, Any] = {}
+    if limit_items:
+        run_params["limit"] = limit_items
+    if debug_level > 0:
+        run_params["debug"] = True
+        run_params["debug_level"] = debug_level
+
     task_payload: dict[str, Any] = {"template_id": template["id"]}
     if inventory_id is not None:
         task_payload["inventory_id"] = inventory_id
+    if run_params:
+        task_payload["params"] = run_params
 
     task = client.create_task(project_id, task_payload)
+    effective_limit = limit_items if limit_items else template_limit
     return {
         "task_id": task["id"],
         "status": task.get("status"),
@@ -578,6 +639,10 @@ def create_run(request: RunInput) -> dict[str, Any]:
         "inventory_name": inventory_name,
         "credential": key_label,
         "sudo": sudo_label,
+        "options": {
+            "limit": effective_limit,
+            "debug_level": debug_level if allow_debug else 0,
+        },
     }
 
 

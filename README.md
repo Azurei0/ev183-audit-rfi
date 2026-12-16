@@ -8,6 +8,7 @@ It covers the full workflow requested:
 - reuse an **existing inventory** from the project (the template's inventory is preselected) or enter a **custom inventory** (INI or YAML),
 - optionally use **custom managed-host credentials** — inherit the inventory key, use no credentials, pick an existing key, or create a new SSH key from the browser,
 - optionally choose a **sudo (become) credential** — inherit the inventory's sudo credential, use no sudo password, pick an existing password key, or create a new sudo password,
+- optionally set an Ansible **host limit** and choose **debug verbosity** (`-v` to `-vvvvvv`) when the template allows those overrides,
 - start a task and **poll its output** until it finishes,
 - comes with a disposable **Docker Compose test environment**: Semaphore UI, two demo projects, demo Ansible templates (SSH and local/no-credentials), a small SSH target host, and an **Ubuntu 24.04 test VM** for your own playbooks.
 
@@ -325,8 +326,8 @@ If you use a real Git repository later, set the repository URL to the Git URL, c
 The UI is designed so someone who has never used Ansible can safely run a template:
 
 - A **three-step guide** says exactly what to do: pick a project, pick a template, press **Run now**.
-- **“What will run”** shows the servers, login, sudo and playbook before anything starts.
-- Server, login and sudo overrides are hidden behind a collapsed **“Change servers, login or sudo (optional)”** section. Most users never need to open it.
+- **“What will run”** shows the servers, login, sudo, any limit/verbosity and the playbook before anything starts.
+- Server, login and sudo overrides are hidden behind a collapsed **“Change servers, login or sudo (optional)”** section. Limit and debug verbosity live in a separate collapsed **“Run options”** section. Most users never need either.
 - Technical terms are explained in a short **“New to Ansible?”** glossary: template, playbook, inventory, credentials, sudo credential.
 - The run button validates common mistakes first (no servers, no private key, no sudo password, missing inventory) and points at the field to fix.
 - **Run result banners** replace bare exit codes with plain-language outcomes and suggestions:
@@ -342,12 +343,16 @@ The UI is designed so someone who has never used Ansible can safely run a templa
 
 1. **Project** — the dropdown lists every project visible to the Semaphore user (admin sees all). The initial project is `SEMAPHORE_PROJECT` from `.env`; the last selection is remembered in the browser. Switching projects reloads templates, inventories, keys and repositories for that project.
 2. **Task template** — fetch the selected project's templates and choose one. `Demo Project` seeds `Demo: Connectivity check` (Ansible over SSH to `ssh-target`), `Demo: Local check` (runs inside the Semaphore container, no managed-host credentials), and `Test VM: My playbook` (your editable playbook against the Ubuntu test VM). The chips show the playbook, inventory, repository and last run status.
-3. **Check “What will run”** — confirms the server list, login, sudo credential and playbook. For the demo, the defaults are already correct, so you can press **Run now** immediately.
+3. **Check “What will run”** — confirms the server list, login, sudo credential, any limit/verbosity and the playbook. For the demo, the defaults are already correct, so you can press **Run now** immediately.
 4. **Optional overrides** — open **Change servers, login or sudo** only when needed:
    - *Servers*: choose **Existing inventory** (defaults to the template's inventory; you can reuse any inventory in the project) or **Custom list** (paste INI/YAML). An existing inventory is reused directly with no copy unless you also change login/sudo. A custom list is saved as a new inventory for the run and is pre-filled from the template.
    - *Login*: keep the saved inventory login (recommended), choose another existing key, use no login, or paste a new SSH private key. The backend creates the key in Semaphore and attaches it to the run's inventory.
    - *Sudo credential*: keep the inventory's sudo credential (recommended), use no sudo password (for passwordless sudo), choose an existing password key, or add a new sudo password (name, sudo user such as `root`, password). This maps to Semaphore's inventory `become_key_id`.
-5. **Run now** — a Semaphore task is created, the status pill follows `waiting → running → success/error`, and the Ansible output appears in the terminal panel. **Stop task** asks Semaphore to stop the run.
+5. **Run options (optional)** — open **Run options** to control Ansible execution:
+   - *Host limit*: hosts, groups or patterns separated by commas (passed as `--limit`). Enabled only when the template has **Allow override limit**; leave blank to use the template's default limit or all inventory hosts.
+   - *Debug verbosity*: **Off** or levels 1–6, mapping to `-v`, `-vv`, … `-vvvvvv`. Level 4 is Semaphore's default when debug is enabled. Enabled only when the template has **Allow debug**.
+   - Both appear in **“What will run”** when set and in the run output header.
+6. **Run now** — a Semaphore task is created, the status pill follows `waiting → running → success/error`, and the Ansible output appears in the terminal panel. **Stop task** asks Semaphore to stop the run.
 
 Templates, inventories and access keys are always scoped to the selected project.
 
@@ -388,7 +393,7 @@ The app uses these Semaphore v2 endpoints:
 
 ### How inventory, login and sudo overrides work
 
-1. Semaphore only honours a task-level `inventory_id` when the template has `task_params.allow_override_inventory: true`. The bootstrap script, helper and UI-created templates enable it. The backend checks this and returns a clear error if the template does not allow overrides.
+1. Semaphore only honours a task-level `inventory_id` when the template has `task_params.allow_override_inventory: true`. The bootstrap script and helper enable that, together with `allow_override_limit` and `allow_debug`, on templates they create. The backend checks all flags and returns clear errors if the template does not allow an override.
 2. Semaphore requires every Ansible template to keep an inventory attached, even when overrides are allowed. That template inventory is the default selection in the UI's **Existing inventory** picker; the web UI no longer shows a separate "template servers" mode. API callers can still send `inventory.mode = "template"` to use the template inventory without specifying an id.
 3. **Reusing an existing inventory** is zero-copy: when the user selects a project inventory and keeps its own login/sudo credentials, the task is started with that existing inventory's `inventory_id` (or with the template default when it is the template's inventory). Nothing new is created.
 4. Managed-host login credentials live on the inventory's **`ssh_key_id`**; sudo credentials live on **`become_key_id`**. Semaphore accepts a `login_password` key (or the none key) for sudo.
@@ -398,6 +403,10 @@ The app uses these Semaphore v2 endpoints:
    - `none` — omit `become_key_id` (passwordless sudo)
    - `existing` — attach an existing `login_password` key (`key_id`)
    - `new` — create a `login_password` key and attach it
+7. **Run options** are sent in the task's `params`:
+   - `options.limit` becomes `params.limit` (array of host patterns). It overrides the template's default limit only when `allow_override_limit` is enabled. An empty list leaves the template default/all hosts untouched.
+   - `options.debug_level` (0–6) becomes `params.debug: true` and `params.debug_level: N` when `N > 0`; Semaphore passes the corresponding `-v`…`-vvvvvv` flag to `ansible-playbook`. It requires `allow_debug`.
+   - The backend validates the level (0–6) and the template flags before creating the task.
 
 Everything is project-scoped: the UI passes the selected project's id to `/api/state` and `/api/runs`, and task polling is scoped to the project that owns the task.
 
@@ -406,7 +415,7 @@ Everything is project-scoped: the UI passes the selected project's id to `/api/s
 | Method | Path | Purpose |
 |---|---|---|
 | `GET` | `/api/state?project_id=2` | projects, selected project, templates, inventories, keys, repositories |
-| `POST` | `/api/runs` | reuse/create inventory and keys as needed, start a task (`project_id` in body) |
+| `POST` | `/api/runs` | reuse/create inventory and keys as needed, apply limit/debug options, start a task (`project_id` in body) |
 | `GET` | `/api/runs/{task_id}?project_id=2` | status + output |
 | `POST` | `/api/runs/{task_id}/stop?project_id=2` | stop the task |
 | `GET` | `/api/health` | Semaphore connectivity |
@@ -464,6 +473,17 @@ curl -s -X POST http://127.0.0.1:8000/api/runs \
 ```
 
 To keep the inventory's own sudo credential, omit `sudo` or use `{"mode": "inventory"}`. To force passwordless sudo, use `{"mode": "none"}`. To pick an existing password key, use `{"mode": "existing", "key_id": 8}`.
+
+To limit hosts and enable debug verbosity, add `options` to the run body:
+
+```json
+"options": {
+  "limit": ["test-vm", "web1"],
+  "debug_level": 4
+}
+```
+
+`debug_level: 0` means off; 1–6 map to `-v` … `-vvvvvv`. The template must have `allow_override_limit` / `allow_debug` enabled for those options; otherwise the API returns a clear 400 error.
 
 ## Project layout
 

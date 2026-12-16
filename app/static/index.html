@@ -80,6 +80,14 @@
                     <span class="plan-label">Sudo</span>
                     <span class="plan-value" id="plan-sudo">&mdash;</span>
                 </div>
+                <div class="plan-row hidden" id="plan-limit-row">
+                    <span class="plan-label">Limit</span>
+                    <span class="plan-value" id="plan-limit">&mdash;</span>
+                </div>
+                <div class="plan-row hidden" id="plan-verbosity-row">
+                    <span class="plan-label">Verbosity</span>
+                    <span class="plan-value" id="plan-verbosity">&mdash;</span>
+                </div>
                 <div class="plan-row">
                     <span class="plan-label">Playbook</span>
                     <span class="plan-value plan-mono" id="plan-playbook">&mdash;</span>
@@ -238,6 +246,50 @@
                                 inventory's sudo credential. The sudo user is passed as the become user.
                             </p>
                         </div>
+                    </fieldset>
+                </div>
+            </details>
+
+            <details class="disclosure" id="run-options">
+                <summary class="disclosure-summary">
+                    <span>
+                        <span class="disclosure-title">Run options</span>
+                        <span class="disclosure-tag">limit &amp; debug</span>
+                    </span>
+                    <span class="disclosure-chevron" aria-hidden="true"></span>
+                </summary>
+                <div class="disclosure-body">
+                    <p class="hint intro-hint">
+                        Optional. Limit which hosts Ansible targets or increase Ansible's debug
+                        output. The selected template must allow these overrides.
+                    </p>
+
+                    <fieldset class="group">
+                        <legend>Host limit <span class="muted">(--limit)</span></legend>
+                        <label class="field">
+                            <span class="label">Hosts, groups or patterns</span>
+                            <input id="limit-input" type="text" autocomplete="off" spellcheck="false"
+                                placeholder="host1,host2 or group_name" />
+                        </label>
+                        <p id="limit-hint" class="hint">
+                            Optional. Leave blank to use the template's limit or all inventory hosts.
+                        </p>
+                    </fieldset>
+
+                    <fieldset class="group">
+                        <legend>Debug verbosity <span class="muted">(-v ... -vvvvvv)</span></legend>
+                        <select id="debug-level-select">
+                            <option value="0">Off (default)</option>
+                            <option value="1">-v (verbose)</option>
+                            <option value="2">-vv (more verbose)</option>
+                            <option value="3">-vvv (detailed)</option>
+                            <option value="4">-vvvv (debug - Semaphore default)</option>
+                            <option value="5">-vvvvv (very verbose debug)</option>
+                            <option value="6">-vvvvvv (maximum debug)</option>
+                        </select>
+                        <p id="debug-hint" class="hint">
+                            Adds -v arguments to ansible-playbook when debug is allowed by the template.
+                        </p>
                     </fieldset>
                 </div>
             </details>

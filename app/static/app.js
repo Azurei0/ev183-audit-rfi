@@ -10,9 +10,18 @@ const els = {
     planServers: document.getElementById("plan-servers"),
     planLogin: document.getElementById("plan-login"),
     planSudo: document.getElementById("plan-sudo"),
+    planLimitRow: document.getElementById("plan-limit-row"),
+    planLimit: document.getElementById("plan-limit"),
+    planVerbosityRow: document.getElementById("plan-verbosity-row"),
+    planVerbosity: document.getElementById("plan-verbosity"),
     planPlaybook: document.getElementById("plan-playbook"),
     runNote: document.getElementById("run-note"),
     customize: document.getElementById("customize"),
+    runOptionsDetails: document.getElementById("run-options"),
+    limitInput: document.getElementById("limit-input"),
+    limitHint: document.getElementById("limit-hint"),
+    debugLevelSelect: document.getElementById("debug-level-select"),
+    debugHint: document.getElementById("debug-hint"),
     resetInventoryBtn: document.getElementById("reset-inventory-btn"),
     existingInventoryBox: document.getElementById("existing-inventory-box"),
     existingInventorySelect: document.getElementById("existing-inventory-select"),
@@ -310,6 +319,7 @@ function renderSelectedTemplate(forceInventoryFill = false) {
     }
 
     renderCredentialHint();
+    renderRunOptions();
     updateSudoUi();
 }
 
@@ -331,6 +341,63 @@ function countCustomInventoryEntries() {
         ).length;
 }
 
+function templateLimitValues(template) {
+    if (!template || !Array.isArray(template.limit)) return [];
+    return template.limit.map((item) => String(item).trim()).filter(Boolean);
+}
+
+function parseLimitInput() {
+    return els.limitInput.value
+        .split(/[\s,]+/)
+        .map((item) => item.trim())
+        .filter(Boolean);
+}
+
+function renderRunOptions() {
+    const template = selectedTemplate();
+    const allowLimit = Boolean(template && template.allow_override_limit);
+    const allowDebug = Boolean(template && template.allow_debug);
+    const tplLimit = templateLimitValues(template);
+
+    els.limitInput.disabled = !allowLimit;
+    els.debugLevelSelect.disabled = !allowDebug;
+
+    if (!allowLimit) {
+        els.limitInput.value = "";
+        els.limitInput.placeholder = template
+            ? "Not allowed by this template"
+            : "Choose a template first";
+        if (!template) {
+            els.limitHint.textContent =
+                "Choose a template to see whether the host limit can be overridden.";
+        } else if (tplLimit.length) {
+            els.limitHint.textContent =
+                `This template has a fixed limit (${tplLimit.join(", ")}) and does not allow overriding it. ` +
+                "Enable 'Allow override limit' on the template to change it.";
+        } else {
+            els.limitHint.textContent =
+                "This template does not allow overriding the host limit. Enable 'Allow override limit' on the template in Semaphore to use this option.";
+        }
+    } else {
+        els.limitInput.placeholder = tplLimit.length
+            ? tplLimit.join(",")
+            : "All hosts (or host1,host2 / group_name)";
+        els.limitHint.textContent = tplLimit.length
+            ? `Leave blank to use the template's limit (${tplLimit.join(", ")}), or enter hosts, groups or patterns separated by commas.`
+            : "Optional. Enter hosts, groups or patterns separated by commas (for example web1,web2 or webservers). Leave blank to target all inventory hosts.";
+    }
+
+    if (!allowDebug) {
+        els.debugLevelSelect.value = "0";
+        els.debugHint.textContent = template
+            ? "This template does not allow debug output. Enable 'Allow debug' on the template in Semaphore to use this option."
+            : "Choose a template to see whether debug output is allowed.";
+    } else {
+        els.debugHint.textContent =
+            "Adds -v arguments to ansible-playbook. Level 4 (-vvvv) is Semaphore's default when debug is enabled; levels 5-6 are very noisy.";
+    }
+}
+
 function renderRunPlan() {
     const template = selectedTemplate();
     const templateInventory = template ? inventoryById(template.inventory_id) : null;
@@ -344,10 +411,14 @@ function renderRunPlan() {
         els.planServers.textContent = "\u2014";
         els.planLogin.textContent = "\u2014";
         els.planSudo.textContent = "\u2014";
+        els.planLimit.textContent = "\u2014";
+        els.planVerbosity.textContent = "\u2014";
         els.planPlaybook.textContent = "\u2014";
         els.planServers.classList.remove("warn");
         els.planLogin.classList.remove("warn");
         els.planSudo.classList.remove("warn");
+        els.planLimitRow.classList.add("hidden");
+        els.planVerbosityRow.classList.add("hidden");
         els.runNote.textContent = "Choose a template to see what will run.";
         return;
     }
@@ -423,12 +494,37 @@ function renderRunPlan() {
     els.planLogin.classList.toggle("warn", loginWarning);
     els.planSudo.textContent = sudo;
     els.planSudo.classList.toggle("warn", sudoWarning);
+
+    const tplLimit = templateLimitValues(template);
+    const userLimit = template.allow_override_limit ? parseLimitInput() : [];
+    const effectiveLimit = userLimit.length ? userLimit : tplLimit;
+    if (effectiveLimit.length) {
+        els.planLimit.textContent = userLimit.length
+            ? userLimit.join(", ")
+            : `${tplLimit.join(", ")} (template)`;
+        els.planLimitRow.classList.remove("hidden");
+    } else {
+        els.planLimitRow.classList.add("hidden");
+    }
+
+    const debugLevel = template.allow_debug
+        ? Number(els.debugLevelSelect.value) || 0
+        : 0;
+    if (debugLevel > 0) {
+        els.planVerbosity.textContent = `-${"v".repeat(debugLevel)}`;
+        els.planVerbosityRow.classList.remove("hidden");
+    } else {
+        els.planVerbosityRow.classList.add("hidden");
+    }
+
     els.planPlaybook.textContent = template.playbook || "\u2014";
 
     const usingCustomSelections =
         inventoryMode === "custom" ||
         selection.mode !== "inventory" ||
-        sudoSel.mode !== "inventory";
+        sudoSel.mode !== "inventory" ||
+        userLimit.length > 0 ||
+        debugLevel > 0;
     if (usingCustomSelections) {
         els.runNote.textContent = "This run uses your custom selections above.";
     } else if (inventoryMode === "existing") {
@@ -633,7 +729,10 @@ function resetRunView() {
     els.existingInventoryBox.classList.remove("hidden");
     els.templateInventoryBox.classList.remove("hidden");
     if (els.customize) els.customize.open = false;
+    if (els.runOptionsDetails) els.runOptionsDetails.open = false;
 
+    els.limitInput.value = "";
+    els.debugLevelSelect.value = "0";
     els.inventoryText.value = "";
     els.inventoryText.dataset.templateId = "";
     els.inventoryName.value = "";
@@ -824,6 +923,13 @@ function renderRunMeta() {
     addMeta("servers", runInfo.inventoryName || "template's saved servers");
     addMeta("login", runInfo.credential || "saved login");
     addMeta("sudo", runInfo.sudo || "no sudo password");
+    const options = runInfo.options || {};
+    if (Array.isArray(options.limit) && options.limit.length) {
+        addMeta("limit", options.limit.join(","));
+    }
+    if (Number(options.debug_level) > 0) {
+        addMeta("verbosity", `-${"v".repeat(Number(options.debug_level))}`);
+    }
     if (runInfo.task && runInfo.task.start) {
         addMeta("started", formatTime(runInfo.task.start));
     }
@@ -838,6 +944,13 @@ function outputHeader() {
         `Login: ${runInfo.credential || "saved login"}`,
         `Sudo: ${runInfo.sudo || "no sudo password"}`,
     ];
+    const options = runInfo.options || {};
+    if (Array.isArray(options.limit) && options.limit.length) {
+        lines.push(`Limit: ${options.limit.join(", ")}`);
+    }
+    if (Number(options.debug_level) > 0) {
+        lines.push(`Verbosity: -${"v".repeat(Number(options.debug_level))}`);
+    }
     return `${lines.join("\n")}\n${"-".repeat(72)}\n`;
 }
 
@@ -1024,6 +1137,11 @@ async function startRun() {
         return;
     }
 
+    const allowLimit = template.allow_override_limit === true;
+    const limitItems = allowLimit ? parseLimitInput() : [];
+    const allowDebug = template.allow_debug === true;
+    const debugLevel = allowDebug ? Number(els.debugLevelSelect.value) || 0 : 0;
+
     const projectId = state.projectId;
     const projectName = state.project ? state.project.name : `#${projectId}`;
     const payload = {
@@ -1045,6 +1163,10 @@ async function startRun() {
             mode: sudoSel.mode,
             key_id: sudoSel.keyId,
             new_key: newSudo,
+        },
+        options: {
+            limit: limitItems,
+            debug_level: debugLevel,
         },
     };
 
@@ -1088,6 +1210,10 @@ async function startRun() {
                       : "custom server list"),
             credential: data.credential || "saved login",
             sudo: data.sudo || "no sudo password",
+            options: data.options || {
+                limit: limitItems.length ? limitItems : templateLimitValues(template),
+                debug_level: debugLevel,
+            },
             task: { status: data.status || "waiting" },
         };
         setStatus(data.status || "waiting");
@@ -1220,6 +1346,9 @@ els.projectSelect.addEventListener("change", async () => {
 els.templateSelect.addEventListener("change", () => {
     clearError();
     hideResultBanner();
+    // Run options are template-specific: start from clean defaults.
+    els.limitInput.value = "";
+    els.debugLevelSelect.value = "0";
     // Default the existing-inventory picker to the newly selected template's
     // inventory; the user can still pick a different project inventory.
     populateExistingInventories(true);
@@ -1261,6 +1390,8 @@ els.inventoryText.addEventListener("input", renderRunPlan);
 els.inventoryFormat.addEventListener("change", renderRunPlan);
 els.newKeyName.addEventListener("input", renderRunPlan);
 els.newSudoName.addEventListener("input", renderRunPlan);
+els.limitInput.addEventListener("input", renderRunPlan);
+els.debugLevelSelect.addEventListener("change", renderRunPlan);
 els.copyBtn.addEventListener("click", copyLog);
 els.downloadBtn.addEventListener("click", downloadLog);
 els.autoscroll.addEventListener("change", () => {
