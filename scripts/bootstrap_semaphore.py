@@ -29,6 +29,12 @@ PASSWORD = os.getenv("SEMAPHORE_ADMIN_PASSWORD") or os.getenv("SEMAPHORE_PASSWOR
 PROJECT_NAME = os.getenv("SEMAPHORE_PROJECT", "Demo Project")
 SANDBOX_PROJECT_NAME = os.getenv("SEMAPHORE_SANDBOX_PROJECT", "Sandbox Project")
 
+# Demo Ansible Vault attached to the "Test VM: My playbook" template. The
+# password matches ansible/host_vars/test-vm.yml (encrypted with vault ID demo).
+DEMO_VAULT_ID = "demo"
+DEMO_VAULT_KEY_NAME = "demo-vault"
+DEMO_VAULT_PASSWORD = "vault-demo-pass"
+
 
 class ApiError(RuntimeError):
     pass
@@ -81,6 +87,9 @@ class Api:
 
     def post(self, path: str, payload: dict):
         return self.request("POST", path, json=payload)
+
+    def put(self, path: str, payload: dict):
+        return self.request("PUT", path, json=payload)
 
 
 def find_by_name(items: list[dict], name: str) -> dict | None:
@@ -215,6 +224,66 @@ def ensure_template(
     return template
 
 
+def ensure_template_vault(
+    api: Api, project_id: int, template_id: int, vault_id: str, key_id: int
+) -> None:
+    template = api.get(project_path(project_id, f"/templates/{template_id}"))
+    vaults = [dict(item) for item in (template.get("vaults") or [])]
+    label = (vault_id or "default").strip().lower() or "default"
+    stored_name = None if label == "default" else label
+    existing_index = next(
+        (
+            index
+            for index, item in enumerate(vaults)
+            if str(item.get("name") or "default").strip().lower() == label
+        ),
+        None,
+    )
+    if existing_index is not None:
+        existing = vaults[existing_index]
+        if (
+            existing.get("type") == "password"
+            and existing.get("vault_key_id") == key_id
+        ):
+            print(
+                f"  template vault exists   {label} on #{template_id} "
+                f"{template.get('name', '')}"
+            )
+            return
+        entry = {
+            key: existing[key]
+            for key in ("id", "project_id", "template_id")
+            if existing.get(key) is not None
+        }
+        entry.update(
+            {
+                "name": stored_name,
+                "type": "password",
+                "vault_key_id": key_id,
+                "script": None,
+            }
+        )
+        vaults[existing_index] = entry
+        action = "updated"
+    else:
+        vaults.append(
+            {
+                "name": stored_name,
+                "type": "password",
+                "vault_key_id": key_id,
+                "script": None,
+            }
+        )
+        action = "created"
+
+    template["vaults"] = vaults
+    api.put(project_path(project_id, f"/templates/{template_id}"), template)
+    print(
+        f"  template vault {action:<8} {label} on #{template_id} "
+        f"{template.get('name', '')}"
+    )
+
+
 def seed_main_project(api: Api, project: dict, private_key: str, ssh_password: str) -> dict:
     project_id = project["id"]
 
@@ -283,6 +352,20 @@ def seed_main_project(api: Api, project: dict, private_key: str, ssh_password: s
         "my-playbook.yml",
         repo["id"],
         test_vm_inventory["id"],
+    )
+    demo_vault_key = ensure_key(
+        api,
+        project_id,
+        DEMO_VAULT_KEY_NAME,
+        "login_password",
+        login_password={"login": "vault", "password": DEMO_VAULT_PASSWORD},
+    )
+    ensure_template_vault(
+        api,
+        project_id,
+        test_vm_template["id"],
+        DEMO_VAULT_ID,
+        demo_vault_key["id"],
     )
 
     return {

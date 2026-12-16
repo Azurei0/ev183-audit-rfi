@@ -2,6 +2,11 @@
 # Replace the tasks below with your own playbook.
 # This file is mounted read-only into Semaphore, but Semaphore reads it fresh
 # on every run, so you can edit it and press "Run now" again without restarting.
+#
+# The seeded "Test VM: My playbook" template includes a demo Ansible Vault
+# (vault ID "demo"). ansible/host_vars/test-vm.yml is encrypted with that vault
+# and supplies the per-host sudo password (ansible_become_password) plus the
+# demo marker printed below.
 - name: Test VM playbook
   hosts: all
   become: true
@@ -14,6 +19,10 @@
           - "Host: {{ inventory_hostname }}"
           - "OS: {{ ansible_facts['distribution'] }} {{ ansible_facts['distribution_version'] }}"
           - "User: {{ ansible_facts['user_id'] }} (become: {{ ansible_facts['env']['USER'] | default('root') }})"
+
+    - name: Show the Ansible Vault demo result
+      ansible.builtin.debug:
+        msg: "{{ vault_demo_message | default('No encrypted host_vars were loaded for this host.') }}"
 
     - name: Create a marker file on the test VM
       ansible.builtin.copy:

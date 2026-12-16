@@ -89,10 +89,12 @@ The seed is idempotent: projects, credentials, repositories, inventories and tem
 
 The demo seeds two Semaphore projects, so the project picker is immediately useful:
 
-- `Demo Project` — SSH template against `ssh-target`, a local template, and the `Test VM: My playbook` template.
+- `Demo Project` — SSH template against `ssh-target`, a local template, and the `Test VM: My playbook` template (which includes a demo Ansible Vault).
 - `Sandbox Project` — local template only.
 
 The **test VM** is a small Ubuntu 24.04 systemd container. It behaves like a lightweight VM for Ansible (SSH, Python, apt, services, passwordless sudo), but it is not a hypervisor VM.
+
+The `Test VM: My playbook` template is seeded with a demo vault: vault ID **`demo`**, credential **`demo-vault`**, password **`vault-demo-pass`**. The encrypted `ansible/host_vars/test-vm.yml` file holds the per-host sudo password and a demo marker that the playbook prints.
 
 These are demo-only credentials. The ports are bound to `127.0.0.1` and can be changed in `.env`. The default Semaphore port is `13000` instead of `3000` to avoid common local conflicts.
 
@@ -176,7 +178,31 @@ A seeded inventory called **Test VM** and a template called **Test VM: My playbo
 2. In the web UI: **Demo Project** → **Test VM: My playbook** → **Run now**.
 3. Edit the file and run again. Semaphore reads the local mount fresh on every run; no restart is needed.
 
-The starting playbook shows facts, creates `/tmp/semaphore-playbook-test.txt`, checks sudo, and reports the systemd state.
+The starting playbook shows facts, creates `/tmp/semaphore-playbook-test.txt`, checks sudo, reports the systemd state, and prints a marker decrypted from the demo vault.
+
+### Demo Ansible Vault
+
+The seeded **Test VM: My playbook** template includes a demo vault:
+
+| Item | Value |
+|---|---|
+| Vault ID | `demo` |
+| Vault credential | `demo-vault` (`login_password` key) |
+| Vault password | `vault-demo-pass` (demo only) |
+| Encrypted file | `ansible/host_vars/test-vm.yml` |
+| Decrypted variables | `ansible_become_password: semaphore`, `vault_demo_message` |
+
+When the template runs, Semaphore adds `--vault-id=demo@prompt` and answers the prompt from the `demo-vault` key. Ansible decrypts the encrypted host vars for `test-vm`, uses `ansible_become_password` for that host, and prints:
+
+```text
+Ansible Vault demo decrypted per-host sudo credentials for test-vm.
+```
+
+This is the per-host sudo pattern: keep encrypted `host_vars/<host>.yml` files in the playbook repository, attach the matching vault password to the template, and leave the inventory sudo credential as no password. To view the encrypted file with the demo password:
+
+```powershell
+docker compose exec semaphore ansible-vault view --vault-id demo@prompt /repos/ansible/host_vars/test-vm.yml
+```
 
 ### Option 2: create a separate playbook and template
 
@@ -351,7 +377,7 @@ The UI is designed so someone who has never used Ansible can safely run a templa
    - *Login*: keep the saved inventory login (recommended), choose another existing key, use no login, or paste a new SSH private key. The backend creates the key in Semaphore and attaches it to the run's inventory.
    - *Sudo credential*: keep the inventory's sudo credential (recommended), use no sudo password (for passwordless sudo), choose an existing password key, or add a new sudo password (name, sudo user such as `root`, password). This maps to Semaphore's inventory `become_key_id`.
 5. **Ansible Vault (optional)** — open **Ansible Vault** when a playbook uses encrypted variables or files:
-   - *Vaults on this template* lists the vaults already saved on the selected template. They are used automatically for every run; no step is needed to “turn them on”.
+   - *Vaults on this template* lists the vaults already saved on the selected template. They are used automatically for every run; no step is needed to “turn them on”. The seeded **Test VM: My playbook** template already has the demo `demo` vault attached; select it to see how it looks.
    - To **create a vault**, choose **Create a new vault credential…**, enter a credential name and vault password, optionally enter a vault ID (leave blank for the default vault ID), then press **Save vault to template** or simply **Run now**. The backend creates a Semaphore `login_password` key and attaches it as a template vault.
    - You can also reuse an existing password key, or choose a vault ID that already exists on the template to replace its credential. Vaults are saved on the selected template and apply to future runs too; the password is submitted to Semaphore and never returned to the browser.
    - The vault is sent to Ansible as `--vault-id=<id>@prompt` and works with the selected existing inventory, a custom inventory, login/sudo overrides, limits and debug verbosity.
@@ -529,6 +555,7 @@ Use `"name": ""` for the default vault ID. To reuse an existing password key ins
 │   ├── requirements.txt
 │   └── static/                  # single-page UI (HTML/CSS/JS)
 ├── ansible/demo.yml             # SSH playbook mounted into Semaphore at /repos/ansible
+├── ansible/host_vars/test-vm.yml # Ansible-Vault-encrypted per-host sudo demo (vault ID demo)
 ├── ansible/local.yml            # local/no-credentials playbook
 ├── ansible/my-playbook.yml      # edit this to test your own playbook on the test VM
 ├── ansible/ev183-audit-rfi.yml  # completed EV183 audit RFI playbook
