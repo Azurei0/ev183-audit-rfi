@@ -42,6 +42,10 @@ const els = {
     newKeyLogin: document.getElementById("new-key-login"),
     newKeyPrivate: document.getElementById("new-key-private"),
     newKeyPassphrase: document.getElementById("new-key-passphrase"),
+    newPasswordBox: document.getElementById("new-password-box"),
+    newPasswordName: document.getElementById("new-password-name"),
+    newPasswordLogin: document.getElementById("new-password-login"),
+    newPasswordPassword: document.getElementById("new-password-password"),
     sudoSelect: document.getElementById("sudo-select"),
     sudoKeyOptions: document.getElementById("sudo-key-options"),
     sudoHint: document.getElementById("sudo-hint"),
@@ -463,6 +467,13 @@ function renderRunPlan() {
         const name = els.newKeyName.value.trim();
         login = name ? `New key: ${name}` : "New SSH key (unnamed)";
         loginWarning = !name;
+    } else if (selection.mode === "new_password") {
+        const name = els.newPasswordName.value.trim();
+        const username = els.newPasswordLogin.value.trim();
+        login = name
+            ? `New password credential: ${name}${username ? ` (${username})` : ""}`
+            : "New password credential (unnamed)";
+        loginWarning = !name || !username;
     } else {
         login = "\u2014";
     }
@@ -741,6 +752,9 @@ function resetRunView() {
     els.newKeyLogin.value = "";
     els.newKeyPrivate.value = "";
     els.newKeyPassphrase.value = "";
+    els.newPasswordName.value = "";
+    els.newPasswordLogin.value = "";
+    els.newPasswordPassword.value = "";
     els.sudoSelect.value = "inventory";
     els.newSudoName.value = "";
     els.newSudoLogin.value = "root";
@@ -842,15 +856,23 @@ function renderCredentialHint() {
     } else if (selection.mode === "new") {
         els.credentialHint.textContent =
             "Creates a new SSH key in Semaphore and uses it for this run.";
+    } else if (selection.mode === "new_password") {
+        els.credentialHint.textContent =
+            "Creates a login/password credential in Semaphore and uses it as the managed-host login for this run.";
     }
 }
 
 function updateCredentialUi() {
     const selection = credentialSelection();
     const isNew = selection.mode === "new";
+    const isNewPassword = selection.mode === "new_password";
     els.newKeyBox.classList.toggle("hidden", !isNew);
+    els.newPasswordBox.classList.toggle("hidden", !isNewPassword);
     if (isNew && !els.newKeyName.value.trim()) {
         els.newKeyName.value = `ui-key-${new Date().toISOString().slice(0, 19).replace(/[-:T]/g, "")}`;
+    }
+    if (isNewPassword && !els.newPasswordName.value.trim()) {
+        els.newPasswordName.value = `ui-password-${new Date().toISOString().slice(0, 19).replace(/[-:T]/g, "")}`;
     }
     renderCredentialHint();
     renderRunPlan();
@@ -1108,6 +1130,27 @@ async function startRun() {
         return;
     }
 
+    const newPassword =
+        credential.mode === "new_password"
+            ? {
+                  name: els.newPasswordName.value.trim(),
+                  login: els.newPasswordLogin.value.trim(),
+                  password: els.newPasswordPassword.value,
+              }
+            : null;
+    if (credential.mode === "new_password" && !newPassword.login) {
+        els.customize.open = true;
+        showError("Enter the username for the new password credential, or choose an existing login.");
+        els.newPasswordLogin.focus();
+        return;
+    }
+    if (credential.mode === "new_password" && !newPassword.password) {
+        els.customize.open = true;
+        showError("Enter the password for the new password credential, or choose an existing login.");
+        els.newPasswordPassword.focus();
+        return;
+    }
+
     const sudoSel = sudoSelection();
     const newSudo =
         sudoSel.mode === "new"
@@ -1158,6 +1201,7 @@ async function startRun() {
             mode: credential.mode,
             key_id: credential.keyId,
             new_key: newKey,
+            new_password: newPassword,
         },
         sudo: {
             mode: sudoSel.mode,
@@ -1389,6 +1433,8 @@ els.resetInventoryBtn.addEventListener("click", () => {
 els.inventoryText.addEventListener("input", renderRunPlan);
 els.inventoryFormat.addEventListener("change", renderRunPlan);
 els.newKeyName.addEventListener("input", renderRunPlan);
+els.newPasswordName.addEventListener("input", renderRunPlan);
+els.newPasswordLogin.addEventListener("input", renderRunPlan);
 els.newSudoName.addEventListener("input", renderRunPlan);
 els.limitInput.addEventListener("input", renderRunPlan);
 els.debugLevelSelect.addEventListener("change", renderRunPlan);

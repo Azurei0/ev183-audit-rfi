@@ -61,10 +61,17 @@ class NewKeyInput(BaseModel):
     passphrase: str = ""
 
 
+class NewPasswordInput(BaseModel):
+    name: str = ""
+    login: str = ""
+    password: str = ""
+
+
 class CredentialsInput(BaseModel):
-    mode: Literal["inventory", "none", "existing", "new"] = "inventory"
+    mode: Literal["inventory", "none", "existing", "new", "new_password"] = "inventory"
     key_id: int | None = None
     new_key: NewKeyInput | None = None
+    new_password: NewPasswordInput | None = None
 
 
 class NewSudoInput(BaseModel):
@@ -280,6 +287,40 @@ def _new_key(
     )
 
 
+def _new_password_key(
+    client: SemaphoreClient, project_id: int, model: NewPasswordInput
+) -> dict[str, Any]:
+    login = model.login.strip()
+    if not login:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "A username is required when creating a new password credential."
+            ),
+        )
+    if not model.password:
+        raise HTTPException(
+            status_code=400,
+            detail="A password is required when creating a new password credential.",
+        )
+
+    name = model.name.strip() or (
+        f"ui-password-{datetime.now().strftime('%Y%m%d-%H%M%S')}"
+    )
+    return client.create_key(
+        project_id,
+        {
+            "project_id": project_id,
+            "name": name,
+            "type": "login_password",
+            "login_password": {
+                "login": login,
+                "password": model.password,
+            },
+        },
+    )
+
+
 def _resolve_credential(
     client: SemaphoreClient,
     project_id: int,
@@ -314,6 +355,18 @@ def _resolve_credential(
                 ),
             )
         return key["id"], f"{key.get('name')} (selected login)"
+
+    if credentials.mode == "new_password":
+        if credentials.new_password is None:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "New password credentials were selected but no credential "
+                    "details were supplied."
+                ),
+            )
+        key = _new_password_key(client, project_id, credentials.new_password)
+        return key["id"], f"{key.get('name')} (new password)"
 
     if credentials.new_key is None:
         raise HTTPException(

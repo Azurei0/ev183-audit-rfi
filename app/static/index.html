@@ -185,6 +185,7 @@
                             <option value="none">No login</option>
                             <optgroup label="Existing project keys" id="key-options"></optgroup>
                             <option value="new">Create a new SSH key&hellip;</option>
+                            <option value="new_password">Create a new password credential&hellip;</option>
                         </select>
                         <p id="credential-hint" class="hint">
                             Uses the login already saved with this template.
@@ -210,6 +211,27 @@
                                 <span class="label">Passphrase <span class="muted">optional</span></span>
                                 <input id="new-key-passphrase" type="password" autocomplete="new-password" />
                             </label>
+                        </div>
+
+                        <div id="new-password-box" class="new-key hidden">
+                            <div class="two-col">
+                                <label class="field">
+                                    <span class="label">Credential name</span>
+                                    <input id="new-password-name" type="text" placeholder="ui-password" />
+                                </label>
+                                <label class="field">
+                                    <span class="label">Username <span class="required">required</span></span>
+                                    <input id="new-password-login" type="text" placeholder="ansible" />
+                                </label>
+                            </div>
+                            <label class="field">
+                                <span class="label">Password <span class="required">required</span></span>
+                                <input id="new-password-password" type="password" autocomplete="new-password" />
+                            </label>
+                            <p class="hint">
+                                Creates a login/password key in Semaphore and uses it as the
+                                managed-host login for this run.
+                            </p>
                         </div>
                     </fieldset>
 

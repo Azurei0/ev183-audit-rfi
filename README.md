@@ -6,7 +6,7 @@ It covers the full workflow requested:
 
 - switch between **Semaphore projects** and list their task templates in a **dropdown**,
 - reuse an **existing inventory** from the project (the template's inventory is preselected) or enter a **custom inventory** (INI or YAML),
-- optionally use **custom managed-host credentials** — inherit the inventory key, use no credentials, pick an existing key, or create a new SSH key from the browser,
+- optionally use **custom managed-host credentials** — inherit the inventory key, use no credentials, pick an existing key, create a new SSH key, or create a new login/password credential from the browser,
 - optionally choose a **sudo (become) credential** — inherit the inventory's sudo credential, use no sudo password, pick an existing password key, or create a new sudo password,
 - optionally set an Ansible **host limit** and choose **debug verbosity** (`-v` to `-vvvvvv`) when the template allows those overrides,
 - start a task and **poll its output** until it finishes,
@@ -346,7 +346,7 @@ The UI is designed so someone who has never used Ansible can safely run a templa
 3. **Check “What will run”** — confirms the server list, login, sudo credential, any limit/verbosity and the playbook. For the demo, the defaults are already correct, so you can press **Run now** immediately.
 4. **Optional overrides** — open **Change servers, login or sudo** only when needed:
    - *Servers*: choose **Existing inventory** (defaults to the template's inventory; you can reuse any inventory in the project) or **Custom list** (paste INI/YAML). An existing inventory is reused directly with no copy unless you also change login/sudo. A custom list is saved as a new inventory for the run and is pre-filled from the template.
-   - *Login*: keep the saved inventory login (recommended), choose another existing key, use no login, or paste a new SSH private key. The backend creates the key in Semaphore and attaches it to the run's inventory.
+   - *Login*: keep the saved inventory login (recommended), choose another existing key, use no login, paste a new SSH private key, or create a new password credential (credential name, username, password). The backend creates the key in Semaphore (`ssh` or `login_password`) and attaches it to the run's inventory.
    - *Sudo credential*: keep the inventory's sudo credential (recommended), use no sudo password (for passwordless sudo), choose an existing password key, or add a new sudo password (name, sudo user such as `root`, password). This maps to Semaphore's inventory `become_key_id`.
 5. **Run options (optional)** — open **Run options** to control Ansible execution:
    - *Host limit*: hosts, groups or patterns separated by commas (passed as `--limit`). Enabled only when the template has **Allow override limit**; leave blank to use the template's default limit or all inventory hosts.
@@ -396,14 +396,20 @@ The app uses these Semaphore v2 endpoints:
 1. Semaphore only honours a task-level `inventory_id` when the template has `task_params.allow_override_inventory: true`. The bootstrap script and helper enable that, together with `allow_override_limit` and `allow_debug`, on templates they create. The backend checks all flags and returns clear errors if the template does not allow an override.
 2. Semaphore requires every Ansible template to keep an inventory attached, even when overrides are allowed. That template inventory is the default selection in the UI's **Existing inventory** picker; the web UI no longer shows a separate "template servers" mode. API callers can still send `inventory.mode = "template"` to use the template inventory without specifying an id.
 3. **Reusing an existing inventory** is zero-copy: when the user selects a project inventory and keeps its own login/sudo credentials, the task is started with that existing inventory's `inventory_id` (or with the template default when it is the template's inventory). Nothing new is created.
-4. Managed-host login credentials live on the inventory's **`ssh_key_id`**; sudo credentials live on **`become_key_id`**. Semaphore accepts a `login_password` key (or the none key) for sudo.
+4. Managed-host login credentials live on the inventory's **`ssh_key_id`**; sudo credentials live on **`become_key_id`**. Both support `ssh` / `login_password` appropriately: Semaphore accepts a `login_password` key for managed-host password logins (passing `--user` and `--ask-pass`) and for sudo.
 5. When the login or sudo credential is overridden, or a custom server list is entered, the backend first creates a new static Semaphore inventory with the desired text and `ssh_key_id`/`become_key_id`, then starts the task with that new inventory's id. Non-static inventories can be reused directly but cannot be copied for overrides.
-6. Sudo credentials:
+6. Managed-host login credential modes:
+   - `inventory` — inherit the selected inventory's `ssh_key_id`
+   - `none` — no login (`ssh_key_id` omitted)
+   - `existing` — use an existing `ssh`, `login_password`, or `none` key (`key_id`)
+   - `new` — create a new `ssh` key (`new_key` with login/private_key/passphrase)
+   - `new_password` — create a new `login_password` key and use it as the run's login (`new_password` with name/login/password)
+7. Sudo credentials:
    - `inventory` — inherit the selected inventory's `become_key_id`
    - `none` — omit `become_key_id` (passwordless sudo)
    - `existing` — attach an existing `login_password` key (`key_id`)
    - `new` — create a `login_password` key and attach it
-7. **Run options** are sent in the task's `params`:
+8. **Run options** are sent in the task's `params`:
    - `options.limit` becomes `params.limit` (array of host patterns). It overrides the template's default limit only when `allow_override_limit` is enabled. An empty list leaves the template default/all hosts untouched.
    - `options.debug_level` (0–6) becomes `params.debug: true` and `params.debug_level: N` when `N > 0`; Semaphore passes the corresponding `-v`…`-vvvvvv` flag to `ansible-playbook`. It requires `allow_debug`.
    - The backend validates the level (0–6) and the template flags before creating the task.
@@ -451,6 +457,19 @@ To use a brand-new SSH key instead:
     "login": "ansible",
     "private_key": "-----BEGIN OPENSSH PRIVATE KEY-----\n...\n-----END OPENSSH PRIVATE KEY-----",
     "passphrase": ""
+  }
+}
+```
+
+To create a new password credential for the managed-host login:
+
+```json
+"credentials": {
+  "mode": "new_password",
+  "new_password": {
+    "name": "web-password",
+    "login": "ansible",
+    "password": "the-login-password"
   }
 }
 ```
