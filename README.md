@@ -5,7 +5,7 @@ A small Python web UI for **Semaphore UI** that shows how to drive Semaphore ove
 It covers the full workflow requested:
 
 - switch between **Semaphore projects** and list their task templates in a **dropdown**,
-- run with the **template inventory**, **reuse any existing inventory** from the project, or enter a **custom inventory** (INI or YAML),
+- reuse an **existing inventory** from the project (the template's inventory is preselected) or enter a **custom inventory** (INI or YAML),
 - optionally use **custom managed-host credentials** — inherit the inventory key, use no credentials, pick an existing key, or create a new SSH key from the browser,
 - optionally choose a **sudo (become) credential** — inherit the inventory's sudo credential, use no sudo password, pick an existing password key, or create a new sudo password,
 - start a task and **poll its output** until it finishes,
@@ -344,7 +344,7 @@ The UI is designed so someone who has never used Ansible can safely run a templa
 2. **Task template** — fetch the selected project's templates and choose one. `Demo Project` seeds `Demo: Connectivity check` (Ansible over SSH to `ssh-target`), `Demo: Local check` (runs inside the Semaphore container, no managed-host credentials), and `Test VM: My playbook` (your editable playbook against the Ubuntu test VM). The chips show the playbook, inventory, repository and last run status.
 3. **Check “What will run”** — confirms the server list, login, sudo credential and playbook. For the demo, the defaults are already correct, so you can press **Run now** immediately.
 4. **Optional overrides** — open **Change servers, login or sudo** only when needed:
-   - *Servers*: choose **Template servers**, **Existing inventory** (reuse an inventory that already exists in the project), or **Custom list** (paste INI/YAML). An existing inventory is reused directly with no copy unless you also change login/sudo. A custom list is saved as a new inventory for the run and is pre-filled from the template.
+   - *Servers*: choose **Existing inventory** (defaults to the template's inventory; you can reuse any inventory in the project) or **Custom list** (paste INI/YAML). An existing inventory is reused directly with no copy unless you also change login/sudo. A custom list is saved as a new inventory for the run and is pre-filled from the template.
    - *Login*: keep the saved inventory login (recommended), choose another existing key, use no login, or paste a new SSH private key. The backend creates the key in Semaphore and attaches it to the run's inventory.
    - *Sudo credential*: keep the inventory's sudo credential (recommended), use no sudo password (for passwordless sudo), choose an existing password key, or add a new sudo password (name, sudo user such as `root`, password). This maps to Semaphore's inventory `become_key_id`.
 5. **Run now** — a Semaphore task is created, the status pill follows `waiting → running → success/error`, and the Ansible output appears in the terminal panel. **Stop task** asks Semaphore to stop the run.
@@ -389,10 +389,11 @@ The app uses these Semaphore v2 endpoints:
 ### How inventory, login and sudo overrides work
 
 1. Semaphore only honours a task-level `inventory_id` when the template has `task_params.allow_override_inventory: true`. The bootstrap script, helper and UI-created templates enable it. The backend checks this and returns a clear error if the template does not allow overrides.
-2. **Reusing an existing inventory** is zero-copy: when the user selects another project inventory and keeps its own login/sudo credentials, the task is started with that existing inventory's `inventory_id`. Nothing new is created.
-3. Managed-host login credentials live on the inventory's **`ssh_key_id`**; sudo credentials live on **`become_key_id`**. Semaphore accepts a `login_password` key (or the none key) for sudo.
-4. When the login or sudo credential is overridden, or a custom server list is entered, the backend first creates a new static Semaphore inventory with the desired text and `ssh_key_id`/`become_key_id`, then starts the task with that new inventory's id. Non-static inventories can be reused directly but cannot be copied for overrides.
-5. Sudo credentials:
+2. Semaphore requires every Ansible template to keep an inventory attached, even when overrides are allowed. That template inventory is the default selection in the UI's **Existing inventory** picker; the web UI no longer shows a separate "template servers" mode. API callers can still send `inventory.mode = "template"` to use the template inventory without specifying an id.
+3. **Reusing an existing inventory** is zero-copy: when the user selects a project inventory and keeps its own login/sudo credentials, the task is started with that existing inventory's `inventory_id` (or with the template default when it is the template's inventory). Nothing new is created.
+4. Managed-host login credentials live on the inventory's **`ssh_key_id`**; sudo credentials live on **`become_key_id`**. Semaphore accepts a `login_password` key (or the none key) for sudo.
+5. When the login or sudo credential is overridden, or a custom server list is entered, the backend first creates a new static Semaphore inventory with the desired text and `ssh_key_id`/`become_key_id`, then starts the task with that new inventory's id. Non-static inventories can be reused directly but cannot be copied for overrides.
+6. Sudo credentials:
    - `inventory` — inherit the selected inventory's `become_key_id`
    - `none` — omit `become_key_id` (passwordless sudo)
    - `existing` — attach an existing `login_password` key (`key_id`)

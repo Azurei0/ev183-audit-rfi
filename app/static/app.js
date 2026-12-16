@@ -213,7 +213,7 @@ async function parseJson(response) {
 
 function getInventoryMode() {
     const checked = document.querySelector('input[name="inventory-mode"]:checked');
-    return checked ? checked.value : "template";
+    return checked ? checked.value : "existing";
 }
 
 function selectedExistingInventory() {
@@ -626,11 +626,11 @@ function resetRunView() {
     // Credentials and custom inventories are project-scoped: never carry them
     // over when the selected project changes.
     const defaultInventoryMode = document.querySelector(
-        'input[name="inventory-mode"][value="template"]'
+        'input[name="inventory-mode"][value="existing"]'
     );
     if (defaultInventoryMode) defaultInventoryMode.checked = true;
     els.customInventoryBox.classList.add("hidden");
-    els.existingInventoryBox.classList.add("hidden");
+    els.existingInventoryBox.classList.remove("hidden");
     els.templateInventoryBox.classList.remove("hidden");
     if (els.customize) els.customize.open = false;
 
@@ -1220,6 +1220,9 @@ els.projectSelect.addEventListener("change", async () => {
 els.templateSelect.addEventListener("change", () => {
     clearError();
     hideResultBanner();
+    // Default the existing-inventory picker to the newly selected template's
+    // inventory; the user can still pick a different project inventory.
+    populateExistingInventories(true);
     renderSelectedTemplate(true);
 });
 
@@ -1243,10 +1246,11 @@ els.refreshBtn.addEventListener("click", () => loadState(state.projectId));
 els.runBtn.addEventListener("click", startRun);
 els.stopBtn.addEventListener("click", stopRun);
 els.resetInventoryBtn.addEventListener("click", () => {
-    const templateMode = document.querySelector(
-        'input[name="inventory-mode"][value="template"]'
+    const existingMode = document.querySelector(
+        'input[name="inventory-mode"][value="existing"]'
     );
-    if (templateMode) templateMode.checked = true;
+    if (existingMode) existingMode.checked = true;
+    populateExistingInventories(true);
     syncInventoryModeUi();
     renderTemplateInventory();
     renderCredentialHint();

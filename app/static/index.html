@@ -102,13 +102,9 @@
 
                     <fieldset class="group">
                         <legend>Servers <span class="muted">(Ansible inventory)</span></legend>
-                        <div class="segmented segmented-3" id="inventory-mode">
+                        <div class="segmented" id="inventory-mode">
                             <label>
-                                <input type="radio" name="inventory-mode" value="template" checked />
-                                <span>Template servers</span>
-                            </label>
-                            <label>
-                                <input type="radio" name="inventory-mode" value="existing" />
+                                <input type="radio" name="inventory-mode" value="existing" checked />
                                 <span>Existing inventory</span>
                             </label>
                             <label>
@@ -117,14 +113,14 @@
                             </label>
                         </div>
 
-                        <div id="existing-inventory-box" class="hidden">
+                        <div id="existing-inventory-box">
                             <label class="field">
                                 <span class="label">Inventory in this project</span>
                                 <select id="existing-inventory-select"></select>
                             </label>
                             <p class="hint">
-                                Reuses this inventory directly. A copy is only created if you also
-                                change the login or sudo credential below.
+                                The template's inventory is preselected. It is reused directly; a
+                                copy is only created if you also change the login or sudo credential.
                             </p>
                         </div>
 
@@ -165,7 +161,7 @@
                             </label>
                             <div class="inline-actions">
                                 <button id="reset-inventory-btn" class="ghost-btn" type="button">
-                                    Use template's servers instead
+                                    Back to existing inventory
                                 </button>
                             </div>
                             <p class="hint">
