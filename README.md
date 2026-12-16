@@ -327,7 +327,7 @@ The UI is designed so someone who has never used Ansible can safely run a templa
 
 - A **three-step guide** says exactly what to do: pick a project, pick a template, press **Run now**.
 - **“What will run”** shows the servers, login, sudo, any limit/verbosity and the playbook before anything starts.
-- Server, login and sudo overrides are hidden behind a collapsed **“Change servers, login or sudo (optional)”** section. Limit and debug verbosity live in a separate collapsed **“Run options”** section. Most users never need either.
+- Server, login and sudo overrides are hidden behind a collapsed **“Change servers, login or sudo”** section. Limit and debug verbosity live in a separate collapsed **“Run options”** section. Most users never need either.
 - Technical terms are explained in a short **“New to Ansible?”** glossary: template, playbook, inventory, credentials, sudo credential.
 - The run button validates common mistakes first (no servers, no private key, no sudo password, missing inventory) and points at the field to fix.
 - **Run result banners** replace bare exit codes with plain-language outcomes and suggestions:
