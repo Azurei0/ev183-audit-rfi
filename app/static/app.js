@@ -26,6 +26,7 @@ const els = {
     newVaultKeyBox: document.getElementById("new-vault-key-box"),
     newVaultName: document.getElementById("new-vault-name"),
     newVaultPassword: document.getElementById("new-vault-password"),
+    newVaultBtn: document.getElementById("new-vault-btn"),
     saveVaultBtn: document.getElementById("save-vault-btn"),
     vaultHint: document.getElementById("vault-hint"),
     vaultStatus: document.getElementById("vault-status"),
@@ -327,7 +328,7 @@ function renderVaultHint() {
     if (selection.mode === "none") {
         if (!templateVaults.length) {
             els.vaultHint.textContent =
-                "No vaults yet. Choose a vault password credential to create one; it will be selected for this task.";
+                "No vaults yet. Click + New vault (or Create vault in Semaphore) to add one; it will be selected for this task.";
         } else if (selectedCount === templateVaults.length) {
             els.vaultHint.textContent =
                 `All ${templateVaults.length} template vault(s) are selected for this task. ` +
@@ -356,15 +357,34 @@ function updateVaultUi() {
     const selection = vaultSelection();
     const isNew = selection.mode === "new";
     const active = selection.mode !== "none";
-    els.vaultCredentialSelect.disabled = !isAnsible;
-    els.vaultName.disabled = !isAnsible || !active;
+    const locked = taskRunning;
+    els.vaultCredentialSelect.disabled = !isAnsible || locked;
+    els.vaultName.disabled = !isAnsible || !active || locked;
     els.newVaultKeyBox.classList.toggle("hidden", !isNew);
     if (isNew && !els.newVaultName.value.trim()) {
         els.newVaultName.value = `ui-vault-${new Date().toISOString().slice(0, 19).replace(/[-:T]/g, "")}`;
     }
-    els.saveVaultBtn.disabled = !isAnsible || !active;
+    els.newVaultBtn.disabled = !isAnsible || locked;
+    els.saveVaultBtn.disabled = !isAnsible || locked;
     renderVaultHint();
     renderTemplateVaults();
+    renderRunPlan();
+}
+
+function startNewVault() {
+    if (taskRunning) return;
+    const template = selectedTemplate();
+    if (!template || (template.app || "ansible") !== "ansible") {
+        showError("Choose an Ansible template first.");
+        return;
+    }
+    els.vaultDetails.open = true;
+    els.vaultCredentialSelect.value = "new";
+    clearError();
+    setVaultStatus("");
+    updateVaultUi();
+    els.vaultName.value = "";
+    els.newVaultPassword.focus();
     renderRunPlan();
 }
 
@@ -441,8 +461,12 @@ async function saveVault() {
     }
     if (!draft.vault) {
         els.vaultDetails.open = true;
-        showError("Choose a vault password credential to create a vault.");
-        els.vaultCredentialSelect.focus();
+        els.vaultCredentialSelect.value = "new";
+        updateVaultUi();
+        showError(
+            "Enter a vault password to create a new vault, or choose an existing password credential."
+        );
+        els.newVaultPassword.focus();
         return;
     }
 
@@ -1406,6 +1430,7 @@ function finishTask(status, outputLines = []) {
     setStatus(status);
     showRunResult(status, outputLines);
     markSelectedTemplateRun(status);
+    updateVaultUi();
     updateOutputTools();
     if (status === "success") {
         clearError();
@@ -1450,6 +1475,7 @@ async function pollRun(token, attempt = 0) {
         els.projectSelect.disabled = false;
         els.templateSelect.disabled = state.templates.length === 0;
         setStatus("error");
+        updateVaultUi();
         showError(`Lost connection while polling task output: ${error.message}`);
     }
 }
@@ -1598,6 +1624,7 @@ async function startRun() {
     els.stopBtn.disabled = true;
     els.projectSelect.disabled = true;
     els.templateSelect.disabled = true;
+    updateVaultUi();
 
     try {
         const response = await fetch("/api/runs", {
@@ -1662,6 +1689,7 @@ async function startRun() {
         els.projectSelect.disabled = false;
         els.templateSelect.disabled = state.templates.length === 0;
         setStatus("idle");
+        updateVaultUi();
         renderRunMeta();
         setInitialOutput("The run could not be started. See the error above the Run now button.");
         showError(`Could not start the run.\n\n${error.message}`);
@@ -1808,6 +1836,7 @@ els.existingInventorySelect.addEventListener("change", () => {
 els.credentialSelect.addEventListener("change", updateCredentialUi);
 els.sudoSelect.addEventListener("change", updateSudoUi);
 els.vaultCredentialSelect.addEventListener("change", updateVaultUi);
+els.newVaultBtn.addEventListener("click", startNewVault);
 els.vaultName.addEventListener("input", () => {
     setVaultStatus("");
     renderRunPlan();

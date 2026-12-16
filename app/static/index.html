@@ -282,6 +282,11 @@
 
                     <fieldset class="group">
                         <legend>Create a vault</legend>
+                        <div class="inline-actions">
+                            <button id="new-vault-btn" class="ghost-btn" type="button">
+                                + New vault
+                            </button>
+                        </div>
                         <div class="two-col">
                             <label class="field">
                                 <span class="label">Vault ID <span class="muted">default if blank</span></span>
@@ -321,8 +326,9 @@
                             </button>
                         </div>
                         <p id="vault-hint" class="hint">
-                            Choose a credential to create a vault, or leave as
-                            &ldquo;Do not add a vault&rdquo; to use only the saved template vaults.
+                            Click <strong>+ New vault</strong> (or select a password credential) to
+                            create a vault, or leave as &ldquo;Do not add a vault&rdquo; to use only
+                            the saved template vaults.
                         </p>
                         <p id="vault-status" class="hint vault-status hidden" role="status"></p>
                     </fieldset>
