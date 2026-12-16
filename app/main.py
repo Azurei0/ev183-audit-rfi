@@ -190,15 +190,22 @@ def _limit_list(value: Any) -> list[str]:
 
 @app.exception_handler(SemaphoreError)
 async def semaphore_error_handler(_request, exc: SemaphoreError) -> JSONResponse:
+    message = str(exc)
     if exc.status_code is None:
         status = 502
-    elif exc.status_code in (401, 403, 404):
+    elif exc.status_code == 403:
+        status = 403
+        message = (
+            "Permission denied by Semaphore. Your account's project role does "
+            "not allow this action."
+        )
+    elif exc.status_code in (401, 404):
         status = exc.status_code
     elif 400 <= exc.status_code < 500:
         status = 400
     else:
         status = 502
-    return JSONResponse(status_code=status, content={"detail": str(exc)})
+    return JSONResponse(status_code=status, content={"detail": message})
 
 
 @app.get("/api/health")
@@ -304,6 +311,33 @@ def state(request: Request, project_id: int | None = None) -> dict[str, Any]:
     keys = client.list_keys(pid)
     repositories = client.list_repositories(pid)
 
+    permissions: dict[str, Any] = {
+        "roles": [],
+        "can_run_tasks": True,
+        "can_update_project": True,
+        "can_manage_resources": True,
+        "can_manage_users": True,
+    }
+    try:
+        role_info = client.request("GET", f"/api/project/{pid}/role") or {}
+    except SemaphoreError:
+        role_info = None
+    if isinstance(role_info, dict):
+        try:
+            permission_mask = int(role_info.get("permissions") or 0)
+        except (TypeError, ValueError):
+            permission_mask = 0
+        roles = role_info.get("roles") or []
+        if not roles and role_info.get("role"):
+            roles = [role_info.get("role")]
+        permissions = {
+            "roles": roles,
+            "can_run_tasks": bool(permission_mask & 1),
+            "can_update_project": bool(permission_mask & 2),
+            "can_manage_resources": bool(permission_mask & 4),
+            "can_manage_users": bool(permission_mask & 8),
+        }
+
     public_templates = []
     for template in templates:
         last_task = template.get("last_task") or None
@@ -381,6 +415,7 @@ def state(request: Request, project_id: int | None = None) -> dict[str, Any]:
             }
             for repository in repositories
         ],
+        "permissions": permissions,
     }
 
 
@@ -422,19 +457,31 @@ def _new_key(
         )
 
     name = model.name.strip() or f"ui-key-{datetime.now().strftime('%Y%m%d-%H%M%S')}"
-    return client.create_key(
-        project_id,
-        {
-            "project_id": project_id,
-            "name": name,
-            "type": "ssh",
-            "ssh": {
-                "login": model.login.strip(),
-                "private_key": private_key,
-                "passphrase": model.passphrase,
+    try:
+        return client.create_key(
+            project_id,
+            {
+                "project_id": project_id,
+                "name": name,
+                "type": "ssh",
+                "ssh": {
+                    "login": model.login.strip(),
+                    "private_key": private_key,
+                    "passphrase": model.passphrase,
+                },
             },
-        },
-    )
+        )
+    except SemaphoreError as exc:
+        if exc.status_code == 403:
+            raise HTTPException(
+                status_code=403,
+                detail=(
+                    "Your Semaphore project role does not allow creating access "
+                    "keys. Choose an existing credential, or ask a project "
+                    "Manager/Owner for more access."
+                ),
+            ) from exc
+        raise
 
 
 def _new_password_key(
@@ -457,18 +504,30 @@ def _new_password_key(
     name = model.name.strip() or (
         f"ui-password-{datetime.now().strftime('%Y%m%d-%H%M%S')}"
     )
-    return client.create_key(
-        project_id,
-        {
-            "project_id": project_id,
-            "name": name,
-            "type": "login_password",
-            "login_password": {
-                "login": login,
-                "password": model.password,
+    try:
+        return client.create_key(
+            project_id,
+            {
+                "project_id": project_id,
+                "name": name,
+                "type": "login_password",
+                "login_password": {
+                    "login": login,
+                    "password": model.password,
+                },
             },
-        },
-    )
+        )
+    except SemaphoreError as exc:
+        if exc.status_code == 403:
+            raise HTTPException(
+                status_code=403,
+                detail=(
+                    "Your Semaphore project role does not allow creating access "
+                    "keys. Choose an existing credential, or ask a project "
+                    "Manager/Owner for more access."
+                ),
+            ) from exc
+        raise
 
 
 def _resolve_credential(
@@ -537,18 +596,30 @@ def _new_sudo_key(
         )
 
     name = model.name.strip() or f"ui-sudo-{datetime.now().strftime('%Y%m%d-%H%M%S')}"
-    return client.create_key(
-        project_id,
-        {
-            "project_id": project_id,
-            "name": name,
-            "type": "login_password",
-            "login_password": {
-                "login": model.login.strip() or "root",
-                "password": model.password,
+    try:
+        return client.create_key(
+            project_id,
+            {
+                "project_id": project_id,
+                "name": name,
+                "type": "login_password",
+                "login_password": {
+                    "login": model.login.strip() or "root",
+                    "password": model.password,
+                },
             },
-        },
-    )
+        )
+    except SemaphoreError as exc:
+        if exc.status_code == 403:
+            raise HTTPException(
+                status_code=403,
+                detail=(
+                    "Your Semaphore project role does not allow creating access "
+                    "keys. Choose an existing credential, or ask a project "
+                    "Manager/Owner for more access."
+                ),
+            ) from exc
+        raise
 
 
 def _resolve_sudo(
@@ -814,7 +885,20 @@ def create_run(request: RunInput, http_request: Request) -> dict[str, Any]:
             become_key_id,
             stamp,
         )
-        inventory = client.create_inventory(project_id, payload)
+        try:
+            inventory = client.create_inventory(project_id, payload)
+        except SemaphoreError as exc:
+            if exc.status_code == 403:
+                raise HTTPException(
+                    status_code=403,
+                    detail=(
+                        "Your Semaphore project role does not allow creating "
+                        "inventories. Keep the template's saved servers and "
+                        "login/sudo, reuse an existing inventory without "
+                        "overrides, or ask a project Manager/Owner for more access."
+                    ),
+                ) from exc
+            raise
         inventory_id = inventory["id"]
         inventory_name = inventory.get("name")
 
@@ -831,7 +915,19 @@ def create_run(request: RunInput, http_request: Request) -> dict[str, Any]:
     if run_params:
         task_payload["params"] = run_params
 
-    task = client.create_task(project_id, task_payload)
+    try:
+        task = client.create_task(project_id, task_payload)
+    except SemaphoreError as exc:
+        if exc.status_code == 403:
+            raise HTTPException(
+                status_code=403,
+                detail=(
+                    "Your Semaphore project role does not allow starting tasks in "
+                    "this project. Ask a Semaphore project Manager/Owner to grant "
+                    "Task Runner or higher access."
+                ),
+            ) from exc
+        raise
     effective_limit = limit_items if limit_items else template_limit
     return {
         "task_id": task["id"],

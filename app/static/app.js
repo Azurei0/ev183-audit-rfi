@@ -85,6 +85,7 @@ const state = {
     keys: [],
     repositories: [],
     semaphoreUrl: "",
+    permissions: null,
 };
 
 const PROJECT_STORAGE_KEY = "semaphoreRunnerProject";
@@ -142,7 +143,12 @@ function clearAppState() {
     state.keys = [];
     state.repositories = [];
     state.semaphoreUrl = "";
+    state.permissions = null;
     loadedOnce = false;
+}
+
+function canRunTasks() {
+    return !state.permissions || state.permissions.can_run_tasks !== false;
 }
 
 function showLogin(message = "") {
@@ -663,6 +669,13 @@ function renderRunPlan() {
 
     els.planPlaybook.textContent = template.playbook || "\u2014";
 
+    if (!canRunTasks()) {
+        els.runNote.textContent =
+            "Your Semaphore project role allows viewing this project but not running tasks.";
+        els.runBtn.disabled = true;
+        return;
+    }
+
     const usingCustomSelections =
         inventoryMode === "custom" ||
         selection.mode !== "inventory" ||
@@ -918,7 +931,7 @@ function populateTemplates() {
     els.templateSelect.value = keep
         ? previous
         : String(state.templates[0].id);
-    els.runBtn.disabled = taskRunning;
+    els.runBtn.disabled = taskRunning || !canRunTasks();
 }
 
 function populateKeys() {
@@ -1162,7 +1175,7 @@ function markSelectedTemplateRun(status) {
 function finishTask(status, outputLines = []) {
     taskRunning = false;
     cancelPoll();
-    els.runBtn.disabled = false;
+    els.runBtn.disabled = !canRunTasks() || state.templates.length === 0;
     els.stopBtn.disabled = true;
     els.projectSelect.disabled = false;
     els.templateSelect.disabled = state.templates.length === 0;
@@ -1212,7 +1225,7 @@ async function pollRun(token, attempt = 0) {
             return;
         }
         taskRunning = false;
-        els.runBtn.disabled = false;
+        els.runBtn.disabled = !canRunTasks() || state.templates.length === 0;
         els.stopBtn.disabled = true;
         els.projectSelect.disabled = false;
         els.templateSelect.disabled = state.templates.length === 0;
@@ -1224,6 +1237,12 @@ async function pollRun(token, attempt = 0) {
 async function startRun() {
     if (!state.projectId) {
         showError("Choose a project first.");
+        return;
+    }
+    if (!canRunTasks()) {
+        showError(
+            "Your Semaphore project role does not allow starting tasks in this project."
+        );
         return;
     }
 
@@ -1250,6 +1269,22 @@ async function startRun() {
     }
 
     const credential = credentialSelection();
+    const sudoSel = sudoSelection();
+    if (
+        state.permissions &&
+        state.permissions.can_manage_resources === false &&
+        (inventoryMode === "custom" ||
+            credential.mode !== "inventory" ||
+            sudoSel.mode !== "inventory")
+    ) {
+        els.customize.open = true;
+        showError(
+            "Your Semaphore project role does not allow creating inventories or access keys. " +
+                "Keep the template's saved servers, login and sudo (existing inventories can still be reused), " +
+                "or ask a Semaphore project Manager/Owner for more access."
+        );
+        return;
+    }
     const newKey =
         credential.mode === "new"
             ? {
@@ -1288,7 +1323,6 @@ async function startRun() {
         return;
     }
 
-    const sudoSel = sudoSelection();
     const newSudo =
         sudoSel.mode === "new"
             ? {
@@ -1410,7 +1444,7 @@ async function startRun() {
     } catch (error) {
         taskRunning = false;
         runInfo = null;
-        els.runBtn.disabled = false;
+        els.runBtn.disabled = !canRunTasks() || state.templates.length === 0;
         els.stopBtn.disabled = true;
         els.projectSelect.disabled = false;
         els.templateSelect.disabled = state.templates.length === 0;
@@ -1473,6 +1507,7 @@ async function loadState(projectId = state.projectId, allowFallback = true) {
         state.keys = data.keys || [];
         state.repositories = data.repositories || [];
         state.semaphoreUrl = data.semaphore_url || "";
+        state.permissions = data.permissions || null;
         state.templates.sort((a, b) => a.name.localeCompare(b.name));
 
         els.projectBadge.textContent = state.project ? state.project.name : "project";
@@ -1489,7 +1524,8 @@ async function loadState(projectId = state.projectId, allowFallback = true) {
         renderSelectedTemplate(!loadedOnce);
         loadedOnce = true;
         localStorage.setItem(PROJECT_STORAGE_KEY, String(state.projectId));
-        els.runBtn.disabled = taskRunning || !state.templates.length;
+        els.runBtn.disabled =
+            taskRunning || !state.templates.length || !canRunTasks();
 
         if (!state.templates.length) {
             showError(
